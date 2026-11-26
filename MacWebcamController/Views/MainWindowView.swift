@@ -4,18 +4,12 @@ struct MainWindowView: View {
     @Environment(CameraManager.self) private var cameraManager
     @Environment(CameraViewModel.self) private var viewModel
     @Environment(CameraPreviewController.self) private var previewController
-    @State private var inspector: Inspector = .controls
     @State private var magnified = false
     @State private var previewPaused = false
 
-    private enum Inspector: String, CaseIterable {
-        case controls = "Controls"
-        case presets = "Presets"
-    }
-
     var body: some View {
         VStack(spacing: 0) {
-            header
+            toolbar
             Divider()
             if viewModel.showingSettings {
                 ScrollView {
@@ -25,49 +19,97 @@ struct MainWindowView: View {
                         .frame(maxWidth: .infinity)
                 }
             } else {
-                HSplitView {
-                    stage
-                        .frame(minWidth: 370, idealWidth: 720, maxWidth: .infinity)
-                    controlRail
-                        .frame(minWidth: 275, idealWidth: 310, maxWidth: 400)
+                GeometryReader { geometry in
+                    HStack(spacing: 0) {
+                        stage
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Divider()
+                        controlRail
+                            .frame(width: min(336, max(272, geometry.size.width * 0.28)))
+                    }
                 }
                 Divider()
                 connectionBar
             }
         }
-        .frame(minWidth: 700, minHeight: 480)
+        .frame(minWidth: 700, minHeight: 460)
         .navigationTitle("Camera Bench")
-        .tint(.teal)
+        .tint(.indigo)
     }
 
-    private var header: some View {
+    private var toolbar: some View {
         HStack(spacing: 12) {
             Image(systemName: "camera.aperture")
-                .font(.system(size: 23, weight: .medium))
-                .foregroundStyle(.teal)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(.indigo)
                 .accessibilityHidden(true)
-            CameraPickerView()
-            Spacer()
+            if viewModel.showingSettings {
+                Text("Settings").font(.headline)
+            } else {
+                cameraMenu
+            }
+            Spacer(minLength: 12)
+            if !viewModel.showingSettings {
+                Button {
+                    previewPaused.toggle()
+                } label: {
+                    Label(previewPaused ? "Resume Preview" : "Pause Preview",
+                          systemImage: previewPaused ? "play" : "pause")
+                }
+                .disabled(viewModel.selectedCamera == nil)
+
+                Toggle(isOn: $magnified) {
+                    Label("2× Focus Check", systemImage: "plus.magnifyingglass")
+                }
+                .toggleStyle(.button)
+                .help("Magnifies the center of this preview without changing the camera output")
+                .disabled(previewPaused || viewModel.selectedCamera == nil)
+            }
             Button {
                 viewModel.showingSettings.toggle()
             } label: {
                 Label(viewModel.showingSettings ? "Back to camera" : "Settings",
                       systemImage: viewModel.showingSettings ? "arrow.left" : "gearshape")
+                    .labelStyle(.iconOnly)
             }
+            .help(viewModel.showingSettings ? "Back to camera" : "Settings")
             .keyboardShortcut(",", modifiers: .command)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private var cameraMenu: some View {
+        Menu {
+            ForEach(cameraManager.cameras) { camera in
+                Button {
+                    viewModel.selectCamera(camera)
+                } label: {
+                    if viewModel.selectedCameraID == camera.id {
+                        Label(camera.name, systemImage: "checkmark")
+                    } else {
+                        Text(camera.name)
+                    }
+                }
+            }
+        } label: {
+            Label(viewModel.selectedCamera?.name ?? "Select a camera…", systemImage: "video")
+                .lineLimit(1)
+        }
+        .disabled(cameraManager.cameras.isEmpty)
     }
 
     private var stage: some View {
-        VStack(spacing: 10) {
+        GeometryReader { geometry in
+            // Fit the widescreen canvas to both axes so resizing allocates extra
+            // width to video without stretching or cropping the regular preview.
+            let width = min(geometry.size.width, geometry.size.height * 16 / 9)
             ZStack {
-                RoundedRectangle(cornerRadius: 12).fill(.black)
+                Color.black
                 if let camera = viewModel.selectedCamera, !previewPaused {
                     CameraPreviewView(cameraID: camera.id, releaseImmediatelyWhenRemoved: true,
                                       magnification: magnified ? 2 : 1, requiresActiveWindow: false)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     if let message = previewController.status.placeholder {
                         previewMessage(message, icon: "video.slash")
                     }
@@ -78,50 +120,34 @@ struct MainWindowView: View {
                                    icon: "video.slash")
                 }
             }
-            HStack {
-                Button {
-                    previewPaused.toggle()
-                } label: {
-                    Label(previewPaused ? "Resume Preview" : "Pause Preview",
-                          systemImage: previewPaused ? "play" : "pause")
-                }
-                Spacer()
-                Toggle(isOn: $magnified) {
-                    Label("2× Focus Check", systemImage: "plus.magnifyingglass")
-                }
-                .toggleStyle(.button)
-                .help("Magnifies the center of this preview without changing the camera output")
-                .disabled(previewPaused)
-            }
-            .disabled(viewModel.selectedCamera == nil)
+            .frame(width: width, height: width * 9 / 16)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(16)
+        .padding(10)
+        .background(Color(red: 0.10, green: 0.12, blue: 0.16))
     }
 
     private func previewMessage(_ title: String, icon: String) -> some View {
         Label(title, systemImage: icon)
-            .font(.headline)
+            .font(.callout.weight(.medium))
             .foregroundStyle(.white)
-            .padding(14)
-            .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
+            .padding(10)
+            .background(.black.opacity(0.75), in: Capsule())
             .allowsHitTesting(false)
     }
 
     private var controlRail: some View {
-        VStack(spacing: 12) {
-            Picker("Inspector", selection: $inspector) {
-                ForEach(Inspector.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
+        VStack(spacing: 0) {
+            if viewModel.hasSupportedControls {
+                PresetShelf()
+                    .id(viewModel.selectedCameraID)
+                Divider()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if inspector == .presets, viewModel.hasSupportedControls {
-                        PresetsSection()
-                    } else if inspector == .controls, viewModel.hasSupportedControls {
+                VStack(alignment: .leading, spacing: 8) {
+                    if viewModel.hasSupportedControls {
                         FocusSection()
                         ExposureSection()
                         WhiteBalanceSection()
@@ -139,23 +165,27 @@ struct MainWindowView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                .padding(10)
             }
             .scrollContentBackground(.hidden)
 
-            if viewModel.hasSupportedControls, inspector == .controls {
+            if viewModel.hasSupportedControls {
+                Divider()
                 Button("Reset Controls") { viewModel.resetToDefaults() }
+                    .controlSize(.small)
                     .keyboardShortcut("r", modifiers: .command)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
             }
         }
-        .padding(14)
         .background(.background.secondary)
     }
 
     private var connectionBar: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Image(systemName: viewModel.hasSupportedControls ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(viewModel.hasSupportedControls ? .teal : .secondary)
+                .foregroundStyle(viewModel.hasSupportedControls ? Color.indigo : Color.secondary)
                 .accessibilityHidden(true)
             Text(viewModel.connectionSummary)
                 .lineLimit(1)
@@ -169,27 +199,28 @@ struct MainWindowView: View {
             }
             .help("Check for cameras and retry the selected preview")
         }
-        .font(.callout)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .font(.caption)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
     }
 }
 
 // MARK: - Collapsible Section
 
-private struct CollapsibleSection<Trailing: View, Content: View>: View {
+private struct CollapsibleSection<Content: View>: View {
     let title: String
+    let symbol: String
     @State private var isExpanded: Bool = true
-    let trailing: Trailing
     let content: Content
 
     init(
         title: String,
-        @ViewBuilder trailing: () -> Trailing,
+        symbol: String,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
-        self.trailing = trailing()
+        self.symbol = symbol
         self.content = content()
     }
 
@@ -201,10 +232,10 @@ private struct CollapsibleSection<Trailing: View, Content: View>: View {
                 }
             } label: {
                 HStack {
-                    Text(title)
-                        .font(.headline)
+                    Label(title, systemImage: symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                     Spacer()
-                    trailing
                     Image(systemName: "chevron.down")
                         .imageScale(.small)
                         .foregroundStyle(.secondary)
@@ -212,7 +243,8 @@ private struct CollapsibleSection<Trailing: View, Content: View>: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
@@ -221,14 +253,8 @@ private struct CollapsibleSection<Trailing: View, Content: View>: View {
                 .padding(.top, 10)
             }
         }
-        .padding()
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
-extension CollapsibleSection where Trailing == EmptyView {
-    init(title: String, @ViewBuilder content: () -> Content) {
-        self.init(title: title, trailing: { EmptyView() }, content: content)
+        .padding(12)
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -241,10 +267,10 @@ private struct ControlSection: View {
     @Environment(CameraViewModel.self) private var viewModel
 
     var body: some View {
-        let visible = controls.filter { viewModel.controls[$0] != nil }
+        let visible = controls.filter { viewModel.controls[$0]?.isSupported == true }
         if !visible.isEmpty {
-            CollapsibleSection(title: title) {
-                ForEach(controls) { control in
+            CollapsibleSection(title: title, symbol: "slider.horizontal.3") {
+                ForEach(visible) { control in
                     if let state = viewModel.controls[control] {
                         ControlSliderView(control: control, state: state) { value in
                             viewModel.setValue(value, for: control)
@@ -268,7 +294,7 @@ private struct ExposureSection: View {
         let hasAuto = viewModel.autoExposureSupported
 
         if hasExposure || hasGain || hasBacklight || hasAuto {
-            CollapsibleSection(title: "Exposure & Gain") {
+            CollapsibleSection(title: "Exposure & Gain", symbol: "sun.max") {
                 if hasAuto {
                     Toggle("Auto Exposure", isOn: Binding(
                         get: { viewModel.autoExposureEnabled },
@@ -314,7 +340,7 @@ private struct WhiteBalanceSection: View {
         let hasAuto = viewModel.whiteBalanceAutoSupported
 
         if hasWB || hasAuto {
-            CollapsibleSection(title: "White Balance") {
+            CollapsibleSection(title: "White Balance", symbol: "drop.halffull") {
                 if hasAuto {
                     Toggle("Auto White Balance", isOn: Binding(
                         get: { viewModel.whiteBalanceAutoEnabled },
@@ -344,7 +370,7 @@ private struct FocusSection: View {
         let hasAuto = viewModel.focusAutoSupported
 
         if hasFocus || hasAuto {
-            CollapsibleSection(title: "Focus") {
+            CollapsibleSection(title: "Focus", symbol: "viewfinder") {
                 if hasAuto {
                     Toggle("Auto Focus", isOn: Binding(
                         get: { viewModel.focusAutoEnabled },
@@ -375,7 +401,7 @@ private struct AntiFlickerSection: View {
 
     var body: some View {
         if let state = viewModel.controls[.powerlineFrequency], state.isSupported {
-            CollapsibleSection(title: "Anti-Flicker") {
+            CollapsibleSection(title: "Anti-Flicker", symbol: "waveform.path") {
                 HStack(spacing: 6) {
                     ForEach(options, id: \.value) { option in
                         Button(option.label) {
@@ -396,116 +422,95 @@ private struct AntiFlickerSection: View {
     }
 }
 
-// MARK: - Presets Section
 
-private struct PresetsSection: View {
+// MARK: - Presets
+
+private struct PresetShelf: View {
     @Environment(CameraViewModel.self) private var viewModel
-    @State private var newPresetName: String = ""
-    @State private var showingNameField: Bool = false
+    @State private var newPresetName = ""
+    @State private var showingNameField = false
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
-        CollapsibleSection(
-            title: "Presets",
-            trailing: {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Presets").font(.subheadline.weight(.semibold))
+                Spacer()
+                if !viewModel.presets.isEmpty {
+                    Menu {
+                        ForEach(viewModel.presets) { preset in
+                            Menu(preset.name) {
+                                Button("Update from current controls") { viewModel.updatePreset(preset) }
+                                Button("Delete", role: .destructive) { viewModel.deletePreset(preset) }
+                            }
+                        }
+                    } label: {
+                        Label("Manage Presets", systemImage: "ellipsis")
+                            .labelStyle(.iconOnly)
+                    }
+                    .help("Update or delete saved presets")
+                    .menuIndicator(.hidden)
+                }
                 Button {
                     showingNameField.toggle()
                     newPresetName = ""
+                    nameFocused = showingNameField
                 } label: {
-                    Image(systemName: "plus")
-                        .imageScale(.small)
+                    Label("Add Preset", systemImage: "plus")
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-            },
-            content: {
-                if showingNameField {
-                    HStack {
-                        TextField("Preset name", text: $newPresetName)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { savePreset() }
+                .help("Save current camera settings as a preset")
+            }
 
-                        Button("Save") { savePreset() }
-                            .disabled(newPresetName.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                        Button("Cancel") {
-                            showingNameField = false
-                            newPresetName = ""
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                    }
-                }
-
-                if viewModel.presets.isEmpty && !showingNameField {
-                    Text("No saved presets.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    PresetList(
-                        presets: viewModel.presets,
-                        onApply: { viewModel.applyPreset($0) },
-                        onUpdate: { viewModel.updatePreset($0) },
-                        onDelete: { viewModel.deletePreset($0) }
-                    )
+            if showingNameField {
+                HStack {
+                    TextField("Preset name", text: $newPresetName)
+                        .focused($nameFocused)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(savePreset)
+                    Button("Save", action: savePreset)
+                        .disabled(trimmedName.isEmpty)
+                    Button("Cancel") { showingNameField = false }
                 }
             }
-        )
+
+            if viewModel.presets.isEmpty {
+                if !showingNameField {
+                    Text("No saved presets")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(viewModel.presets) { preset in
+                            Button {
+                                viewModel.applyPreset(preset)
+                            } label: {
+                                Label(preset.name, systemImage: "slider.horizontal.3")
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 150)
+                            }
+                            .help("Apply \(preset.name)")
+                            .accessibilityLabel("Apply \(preset.name)")
+                        }
+                    }
+                }
+                .scrollIndicators(.visible)
+            }
+        }
+        .controlSize(.small)
+        .padding(10)
+    }
+
+    private var trimmedName: String {
+        newPresetName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func savePreset() {
-        let name = newPresetName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        viewModel.savePreset(name: name)
-        showingNameField = false
+        guard !trimmedName.isEmpty else { return }
+        viewModel.savePreset(name: trimmedName)
         newPresetName = ""
-    }
-}
-
-// MARK: - Preset Row
-
-private struct PresetRow: View {
-    let name: String
-    let onApply: () -> Void
-    let onUpdate: () -> Void
-    let onDelete: () -> Void
-
-    var body: some View {
-        HStack {
-            Text(name)
-                .lineLimit(1)
-            Spacer()
-            Button("Apply", action: onApply)
-                .buttonStyle(.borderless)
-                .foregroundStyle(Color.accentColor)
-            Button("Update", action: onUpdate)
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-            Button("Delete", action: onDelete)
-                .buttonStyle(.borderless)
-                .foregroundStyle(.red)
-        }
-        .padding(.vertical, 4)
-    }
-}
-
-// MARK: - Preset List
-
-private struct PresetList: View {
-    let presets: [CameraPreset]
-    let onApply: (CameraPreset) -> Void
-    let onUpdate: (CameraPreset) -> Void
-    let onDelete: (CameraPreset) -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ForEach(presets, id: \CameraPreset.id) { preset in
-                PresetRow(
-                    name: preset.name,
-                    onApply: { onApply(preset) },
-                    onUpdate: { onUpdate(preset) },
-                    onDelete: { onDelete(preset) }
-                )
-            }
-        }
+        showingNameField = false
     }
 }

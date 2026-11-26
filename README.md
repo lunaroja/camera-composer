@@ -1,6 +1,6 @@
 # Camera Bench
 
-Camera Bench is a native macOS utility for USB webcams. The main window puts a large local preview beside manual focus, exposure, white balance, image controls and presets. The menu bar gives you access to controls during a call. It is based on [MacWebcamController](https://github.com/CaskLabs/MacWebcamController) and keeps the original MIT license and attribution.
+Camera Bench is a native macOS utility for USB webcams. The main window puts a widescreen local preview beside a right-hand inspector, with one-click presets above manual focus, exposure, white balance, and image controls. The top bar keeps camera selection, pause, and the 2× focus check visible. The menu bar gives you access to controls during a call. It is based on [MacWebcamController](https://github.com/CaskLabs/MacWebcamController) and keeps the original MIT license and attribution.
 
 ## Use it with an Opal C1
 

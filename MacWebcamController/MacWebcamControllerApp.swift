@@ -162,7 +162,7 @@ struct MacWebcamControllerApp: App {
                     NSApp.activate()
                 }
         }
-        .defaultSize(width: 1060, height: 690)
+        .defaultSize(width: 1160, height: 700)
         .defaultLaunchBehavior(.presented)
     }
 
