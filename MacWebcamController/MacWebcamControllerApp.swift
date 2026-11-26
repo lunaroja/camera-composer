@@ -87,7 +87,7 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit MacWebcamController", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Camera Bench", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quitItem)
 
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 2), in: button)
@@ -116,19 +116,26 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
 struct MacWebcamControllerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
-    @State private var cameraManager = CameraManager()
-    @State private var viewModel = CameraViewModel()
+    @State private var cameraManager: CameraManager
+    @State private var viewModel: CameraViewModel
     @State private var previewController = CameraPreviewController()
 
+    init() {
+        let manager = CameraManager()
+        let model = CameraViewModel()
+        manager.onDiscovery = { [weak model] cameras, names, identities in
+            model?.updateDiscoveredCameras(cameras, usbNames: names, physicalIdentities: identities)
+        }
+        _cameraManager = State(initialValue: manager)
+        _viewModel = State(initialValue: model)
+    }
+
     var body: some Scene {
-        MenuBarExtra("MacWebcamController", systemImage: "camera") {
+        MenuBarExtra("Camera Bench", systemImage: "camera.aperture") {
             MenuBarView()
                 .environment(cameraManager)
                 .environment(viewModel)
                 .environment(previewController)
-                .onChange(of: cameraManager.cameras) { _, cameras in
-                    handleCameraListChange(cameras)
-                }
                 .onAppear {
                     appDelegate.openWindowHandler = { id in
                         openWindow(id: id)
@@ -143,40 +150,20 @@ struct MacWebcamControllerApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Camera Controls", id: "main") {
+        Window("Camera Bench", id: "main") {
             MainWindowView()
                 .environment(cameraManager)
                 .environment(viewModel)
                 .environment(previewController)
-                .onChange(of: cameraManager.cameras) { _, cameras in
-                    handleCameraListChange(cameras)
+                .onAppear {
+                    // The app can sit in the menu bar, but an opened workbench
+                    // should open like a normal macOS document window.
+                    NSApp.setActivationPolicy(.regular)
+                    NSApp.activate()
                 }
         }
-        .defaultSize(width: 420, height: 600)
+        .defaultSize(width: 1060, height: 690)
+        .defaultLaunchBehavior(.presented)
     }
 
-    @MainActor
-    private func handleCameraListChange(_ cameras: [CameraInfo]) {
-        if let selected = viewModel.selectedCamera {
-            // Camera was removed from the list — deselect and notify.
-            if !cameras.contains(where: { $0.id == selected.id }) {
-                viewModel.selectCamera(nil)
-                viewModel.errorMessage = "Camera \"\(selected.name)\" was disconnected."
-            }
-        } else {
-            // Camera was not selected — check if a previously selected camera reappeared.
-            // Try ID first (same port), then name (different port — uniqueID changes with location).
-            if let sameCamera = cameras.first(where: { $0.id == viewModel.lastSelectedCameraID }) {
-                viewModel.selectCamera(sameCamera)
-            } else if let sameNameCamera = cameras.first(where: { $0.name == viewModel.lastSelectedCameraName }) {
-                if let oldCameraID = viewModel.lastSelectedCameraID {
-                    SettingsPersistence().migrateCameraData(
-                        from: oldCameraID,
-                        to: sameNameCamera.id
-                    )
-                }
-                viewModel.selectCamera(sameNameCamera)
-            }
-        }
-    }
 }

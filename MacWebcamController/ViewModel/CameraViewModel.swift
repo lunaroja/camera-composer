@@ -9,10 +9,25 @@ final class CameraViewModel {
     var selectedCamera: CameraInfo?
     var selectedCameraID: String?
     var showingSettings: Bool = false
-    /// Tracks the last explicitly selected camera so it can be auto-reselected on reconnect.
-    /// ID may change when plugged into a different port, so we keep the name as a fallback.
     private(set) var lastSelectedCameraID: String?
     private(set) var lastSelectedCameraName: String?
+    private(set) var lastSelectedHardware: PhysicalCameraIdentity?
+    private var focusRestoreFailed = false
+    private var waitingForVideoDiscovery = false
+
+    var connectionSummary: String {
+        guard selectedCamera != nil else {
+            if waitingForVideoDiscovery { return "Detected over USB · Waiting for macOS video" }
+            return lastSelectedCameraName.map { "Waiting for \($0) to reconnect" } ?? "No camera selected"
+        }
+        if isLoading { return "Reading camera controls" }
+        if focusRestoreFailed { return "Connected · Could not restore saved focus" }
+        guard hasSupportedControls else { return "Camera detected · Hardware controls unavailable" }
+        if !focusAutoEnabled, let focus = controls[.focusAbsolute], focus.isSupported {
+            return "Connected · Manual focus \(focus.currentValue)"
+        }
+        return "Connected · Hardware controls ready"
+    }
     var controls: [UVCControl: ControlState] = [:]
     var errorMessage: String?
     var isLoading: Bool = false
@@ -35,20 +50,61 @@ final class CameraViewModel {
     private let ioQueue = DispatchQueue(label: "com.macwebcamcontroller.uvc", qos: .userInitiated)
 
     init() {
+        let previous = SettingsPersistence().loadSelection()
+        lastSelectedCameraID = previous?.id
+        lastSelectedCameraName = previous?.name
+        lastSelectedHardware = previous?.hardware
         resetControls()
+    }
+
+    func updateDiscoveredCameras(_ cameras: [CameraInfo], usbNames: Set<String>,
+                                 physicalIdentities: Set<PhysicalCameraIdentity>) {
+        if let selectedCamera {
+            if let current = cameras.first(where: { $0.id == selectedCamera.id && $0.mightBeCamera(lastSelectedHardware) }) {
+                if current != selectedCamera { selectCamera(current) }
+                return
+            }
+            selectCamera(nil)
+        }
+
+        if let hardware = lastSelectedHardware {
+            waitingForVideoDiscovery = physicalIdentities.contains(hardware)
+        } else {
+            waitingForVideoDiscovery = lastSelectedCameraName.map { usbNames.contains($0) } ?? false
+        }
+
+        guard let previousID = lastSelectedCameraID else { return }
+        if let current = cameras.first(where: { $0.id == previousID && $0.mightBeCamera(lastSelectedHardware) }) {
+            selectCamera(current)
+            return
+        }
+
+        guard let previousDevice = lastSelectedHardware else { return }
+        let matches = cameras.filter { $0.uvcDevice?.physicalIdentity == previousDevice }
+        guard matches.count == 1, let current = matches.first else { return }
+        SettingsPersistence().migrateCameraData(from: previousID, to: current.id)
+        selectCamera(current)
     }
 
     // MARK: - Camera Selection
 
     func selectCamera(_ camera: CameraInfo?) {
         if let camera {
+            if camera.id != lastSelectedCameraID || camera.uvcDevice?.physicalIdentity != nil {
+                lastSelectedHardware = camera.uvcDevice?.physicalIdentity
+            }
             lastSelectedCameraID = camera.id
             lastSelectedCameraName = camera.name
+            SettingsPersistence().saveSelection(
+                CameraSelection(id: camera.id, name: camera.name, hardware: lastSelectedHardware)
+            )
         }
         selectedCamera = camera
         selectedCameraID = camera?.id
-        errorMessage = nil
+        errorMessage = camera == nil ? lastSelectedCameraName.map { "Waiting for \($0) to reconnect." } : nil
         resetControls()
+        isLoading = false
+        focusRestoreFailed = false
         autoExposureEnabled = false
         autoExposureSupported = false
         whiteBalanceAutoEnabled = false
@@ -136,8 +192,9 @@ final class CameraViewModel {
         // Apply any saved settings on top
         let persistence = SettingsPersistence()
         let saved = persistence.loadAll(cameraID: cameraID)
+        let savedFocusAuto = persistence.loadFocusAuto(cameraID: cameraID)
 
-        for (control, savedValue) in saved {
+        for (control, savedValue) in saved where control != .focusAbsolute {
             if var state = updated[control], state.isSupported {
                 let clamped = max(state.minimum, min(state.maximum, savedValue))
                 if clamped != state.currentValue {
@@ -169,14 +226,46 @@ final class CameraViewModel {
         // that capability bit even though selector 0x08 works, so also probe the
         // control directly before deciding whether to show the Auto Focus toggle.
         let focusAutoAdvertised = device.isFocusAutoSupported
-        let focusAutoValue = try? device.getFocusAuto()
+        var focusAutoValue = try? device.getFocusAuto()
         let focusAutoSupported = focusAutoAdvertised || focusAutoValue != nil
+        var focusRestoreFailed = false
+        if let savedFocusAuto, focusAutoSupported, focusAutoValue != savedFocusAuto {
+            do {
+                try device.setFocusAuto(savedFocusAuto)
+                focusAutoValue = try device.getFocusAuto()
+                focusRestoreFailed = focusAutoValue != savedFocusAuto
+            } catch {
+                focusRestoreFailed = true
+            }
+        }
+        if let savedFocus = saved[.focusAbsolute],
+           focusAutoValue == false || !focusAutoSupported {
+            if var state = updated[.focusAbsolute], state.isSupported {
+                let target = min(state.maximum, max(state.minimum, savedFocus))
+                // Re-read after restoring the mode; some cameras change position when
+                // auto is disabled. Confirm the value even if it already seems correct.
+                do {
+                    if try device.getValue(for: .focusAbsolute) != target {
+                        try device.setValue(target, for: .focusAbsolute)
+                    }
+                    state.currentValue = try device.getValue(for: .focusAbsolute)
+                    updated[.focusAbsolute] = state
+                    focusRestoreFailed = focusRestoreFailed || state.currentValue != target
+                } catch {
+                    focusRestoreFailed = true
+                }
+            } else {
+                focusRestoreFailed = true
+            }
+        }
         let focusAutoEnabled = focusAutoValue ?? false
+        let restoreFailed = focusRestoreFailed
 
         let finalControls = updated
         let anySupported = finalControls.values.contains { $0.isSupported }
         Task { @MainActor [weak self] in
-            guard let self, self.selectedCamera?.id == cameraID else { return }
+            guard let self, self.selectedCamera?.uvcDevice === device else { return }
+            self.focusRestoreFailed = restoreFailed
             self.controls = finalControls
             self.autoExposureSupported = aeSupported
             self.autoExposureEnabled = aeEnabled
@@ -192,7 +281,7 @@ final class CameraViewModel {
             if !anySupported, retryCount < 1 {
                 print("[ViewModel] All controls unsupported — retrying after delay (timing issue?)")
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard self.selectedCamera?.id == cameraID else { return }
+                guard !Task.isCancelled, self.selectedCamera?.uvcDevice === device else { return }
                 self.isLoading = true
                 self.ioQueue.async { [weak self] in
                     self?.loadControls(
@@ -219,10 +308,20 @@ final class CameraViewModel {
             do {
                 try device.setValue(value, for: control)
                 print("[UVC] SET_CUR \(control.displayName) = \(value) OK")
-                SettingsPersistence().save(value: value, for: control, cameraID: cameraID)
+                let actual = control == .focusAbsolute ? try device.getValue(for: control) : value
+                let persistence = SettingsPersistence()
+                if actual == value {
+                    persistence.save(value: actual, for: control, cameraID: cameraID)
+                    if control == .focusAbsolute, (try? device.getFocusAuto()) == false {
+                        persistence.saveFocusAuto(false, cameraID: cameraID)
+                    }
+                }
                 Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.id == cameraID else { return }
-                    self.controls[control]?.error = nil
+                    guard let self, self.selectedCamera?.uvcDevice === device,
+                          self.controls[control]?.currentValue == value else { return }
+                    self.controls[control]?.currentValue = actual
+                    self.controls[control]?.error = actual == value ? nil : "The camera reported a different value."
+                    if control == .focusAbsolute { self.focusRestoreFailed = actual != value }
                 }
             } catch {
                 print("[UVC] SET_CUR \(control.displayName) = \(value) FAILED: \(error)")
@@ -338,6 +437,16 @@ final class CameraViewModel {
         ioQueue.async { [weak self] in
             do {
                 try device.setFocusAuto(enabled)
+                let actual = try device.getFocusAuto()
+                if actual == enabled {
+                    SettingsPersistence().saveFocusAuto(actual, cameraID: cameraID)
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, self.selectedCamera?.uvcDevice === device,
+                          self.focusAutoEnabled == enabled else { return }
+                    self.focusAutoEnabled = actual
+                    self.focusRestoreFailed = actual != enabled
+                }
             } catch {
                 print("[UVC] setFocusAuto failed: \(error)")
                 Task { @MainActor [weak self] in

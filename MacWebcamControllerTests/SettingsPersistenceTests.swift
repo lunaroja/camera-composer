@@ -47,6 +47,30 @@ final class SettingsPersistenceTests: XCTestCase {
         XCTAssertEqual(migrated.first?.values[UVCControl.contrast.rawValue], 42)
     }
 
+    func testManualFocusModeMigratesWithoutOverwritingDestination() {
+        XCTAssertNil(persistence.loadFocusAuto(cameraID: "new-port"))
+        persistence.saveFocusAuto(false, cameraID: "old-port")
+        persistence.save(value: 144, for: .focusAbsolute, cameraID: "old-port")
+
+        persistence.migrateCameraData(from: "old-port", to: "new-port")
+        XCTAssertEqual(persistence.loadFocusAuto(cameraID: "new-port"), false)
+        XCTAssertEqual(persistence.load(for: .focusAbsolute, cameraID: "new-port"), 144)
+
+        persistence.saveFocusAuto(true, cameraID: "new-port")
+        persistence.save(value: 168, for: .focusAbsolute, cameraID: "new-port")
+        persistence.migrateCameraData(from: "old-port", to: "new-port")
+        XCTAssertEqual(persistence.loadFocusAuto(cameraID: "new-port"), true)
+        XCTAssertEqual(persistence.load(for: .focusAbsolute, cameraID: "new-port"), 168)
+    }
+
+    func testSavedSelectionPreservesPhysicalIdentity() {
+        XCTAssertNil(persistence.loadSelection())
+        let selection = CameraSelection(id: "old-port", name: "Test webcam",
+            hardware: PhysicalCameraIdentity(vendorID: 1, productID: 2, interface: 1, serialNumber: "synthetic"))
+        persistence.saveSelection(selection)
+        XCTAssertEqual(persistence.loadSelection(), selection)
+    }
+
     func testPresetRoundTripPreservesAllAutoModes() throws {
         let preset = CameraPreset(
             name: "Automatic",

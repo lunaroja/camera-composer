@@ -62,6 +62,13 @@ enum UVCDeviceError: Error, LocalizedError {
     }
 }
 
+struct PhysicalCameraIdentity: Codable, Hashable, Sendable {
+    let vendorID: UInt16
+    let productID: UInt16
+    let interface: UInt8
+    let serialNumber: String
+}
+
 // MARK: - UVC Device
 
 /// Communicates with a UVC camera over USB using IOUSBHostDevice.
@@ -72,6 +79,14 @@ final class UVCDevice: @unchecked Sendable {
     let locationID: UInt32
     let vendorID: UInt16
     let productID: UInt16
+    let registryID: UInt64
+    let serialNumber: String?
+
+    var physicalIdentity: PhysicalCameraIdentity? {
+        guard let serialNumber, !serialNumber.isEmpty else { return nil }
+        return PhysicalCameraIdentity(vendorID: vendorID, productID: productID,
+                                      interface: vcInterfaceNumber, serialNumber: serialNumber)
+    }
 
     private let hostDevice: IOUSBHostDevice
     let vcInterfaceNumber: UInt8
@@ -82,7 +97,10 @@ final class UVCDevice: @unchecked Sendable {
     private(set) var supportedCTControls: UInt32 = 0
 
     init(hostDevice: IOUSBHostDevice, vcInterfaceNumber: UInt8, name: String,
-         locationID: UInt32, vendorID: UInt16, productID: UInt16) {
+         locationID: UInt32, vendorID: UInt16, productID: UInt16,
+         registryID: UInt64, serialNumber: String?) {
+        self.registryID = registryID
+        self.serialNumber = serialNumber
         self.hostDevice = hostDevice
         self.vcInterfaceNumber = vcInterfaceNumber
         self.name = name

@@ -27,11 +27,28 @@ struct CameraPreset: Codable, Identifiable {
 
 /// Saves and restores per-camera UVC control values using UserDefaults.
 /// Key format: "camera.<uniqueID>.<control.rawValue>"
+struct CameraSelection: Codable, Equatable {
+    let id: String
+    let name: String
+    let hardware: PhysicalCameraIdentity?
+}
+
 struct SettingsPersistence {
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    func saveSelection(_ selection: CameraSelection) {
+        if let data = try? JSONEncoder().encode(selection) {
+            defaults.set(data, forKey: "selectedCamera")
+        }
+    }
+
+    func loadSelection() -> CameraSelection? {
+        guard let data = defaults.data(forKey: "selectedCamera") else { return nil }
+        return try? JSONDecoder().decode(CameraSelection.self, from: data)
     }
 
     private func key(for control: UVCControl, cameraID: String) -> String {
@@ -52,6 +69,14 @@ struct SettingsPersistence {
         for (control, value) in controls {
             save(value: value, for: control, cameraID: cameraID)
         }
+    }
+
+    func saveFocusAuto(_ enabled: Bool, cameraID: String) {
+        defaults.set(enabled, forKey: "camera.\(cameraID).focusAutoEnabled")
+    }
+
+    func loadFocusAuto(cameraID: String) -> Bool? {
+        defaults.object(forKey: "camera.\(cameraID).focusAutoEnabled") as? Bool
     }
 
     func loadAll(cameraID: String) -> [UVCControl: Int] {
@@ -79,12 +104,17 @@ struct SettingsPersistence {
               oldCameraID != newCameraID else { return }
 
         for control in UVCControl.allCases {
-            guard let value = load(for: control, cameraID: oldCameraID) else { continue }
+            guard load(for: control, cameraID: newCameraID) == nil,
+                  let value = load(for: control, cameraID: oldCameraID) else { continue }
             save(value: value, for: control, cameraID: newCameraID)
         }
 
+        if let focusAuto = loadFocusAuto(cameraID: oldCameraID), loadFocusAuto(cameraID: newCameraID) == nil {
+            saveFocusAuto(focusAuto, cameraID: newCameraID)
+        }
+
         let oldPresets = loadPresets(cameraID: oldCameraID)
-        if !oldPresets.isEmpty {
+        if !oldPresets.isEmpty, loadPresets(cameraID: newCameraID).isEmpty {
             savePresets(oldPresets, cameraID: newCameraID)
         }
     }

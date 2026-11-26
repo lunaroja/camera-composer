@@ -5,12 +5,44 @@ import IOUSBHost
 
 /// Discovers UVC-compliant USB cameras using IOKit matching and IOUSBHost.
 enum UVCDeviceDiscovery {
-
-    /// Finds all USB Video Control interfaces and returns UVCDevice instances.
-    static func discoverDevices() -> [UVCDevice] {
+    struct Snapshot: Sendable {
         var devices: [UVCDevice] = []
+        var usbNames: Set<String> = []
+        var physicalIdentities: Set<PhysicalCameraIdentity> = []
+    }
 
-        let matching = IOUSBHostInterface.__createMatchingDictionary(
+    /// Records USB arrival independently of whether the app could open its controls.
+    static func discoverDevices(reusing existingDevices: [UVCDevice] = []) -> Snapshot {
+        var snapshot = Snapshot()
+
+        var iterator: io_iterator_t = 0
+        let kr = IOServiceGetMatchingServices(kIOMainPortDefault, videoInterfaceMatching(), &iterator)
+
+        guard kr == KERN_SUCCESS else {
+            print("[UVC Discovery] IOServiceGetMatchingServices failed: \(kr)")
+            return snapshot
+        }
+
+        defer { IOObjectRelease(iterator) }
+
+        var count = 0
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            count += 1
+            print("[UVC Discovery] Processing matched service #\(count) (id=\(service))")
+            if let device = createDevice(from: service, reusing: existingDevices, snapshot: &snapshot) {
+                snapshot.devices.append(device)
+            }
+            IOObjectRelease(service)
+            service = IOIteratorNext(iterator)
+        }
+
+        print("[UVC Discovery] Found \(count) VC interface(s), opened \(snapshot.devices.count)")
+        return snapshot
+    }
+
+    fileprivate static func videoInterfaceMatching() -> CFDictionary {
+        IOUSBHostInterface.__createMatchingDictionary(
             withVendorID: nil,
             productID: nil,
             bcdDevice: nil,
@@ -21,37 +53,13 @@ enum UVCDeviceDiscovery {
             interfaceProtocol: nil,
             speed: nil,
             productIDArray: nil
-        )
-
-        var iterator: io_iterator_t = 0
-        let kr = IOServiceGetMatchingServices(kIOMainPortDefault, matching.takeRetainedValue(), &iterator)
-
-        guard kr == KERN_SUCCESS else {
-            print("[UVC Discovery] IOServiceGetMatchingServices failed: \(kr)")
-            return devices
-        }
-
-        defer { IOObjectRelease(iterator) }
-
-        var count = 0
-        var service = IOIteratorNext(iterator)
-        while service != 0 {
-            count += 1
-            print("[UVC Discovery] Processing matched service #\(count) (id=\(service))")
-            if let device = createDevice(from: service) {
-                devices.append(device)
-            }
-            IOObjectRelease(service)
-            service = IOIteratorNext(iterator)
-        }
-
-        print("[UVC Discovery] Found \(count) VC interface(s), created \(devices.count) UVCDevice(s)")
-        return devices
+        ).takeRetainedValue()
     }
 
     // MARK: - Device Creation
 
-    private static func createDevice(from interfaceService: io_service_t) -> UVCDevice? {
+    private static func createDevice(from interfaceService: io_service_t,
+                                     reusing existingDevices: [UVCDevice], snapshot: inout Snapshot) -> UVCDevice? {
         let vcInterfaceNumber = interfaceNumber(from: interfaceService)
         print("[UVC Discovery]   vcInterfaceNumber = \(vcInterfaceNumber)")
 
@@ -62,6 +70,10 @@ enum UVCDeviceDiscovery {
         }
         defer { IOObjectRelease(deviceService) }
 
+        // An active USB client can prevent a second open even in this process.
+        // Reuse its handle until IOKit assigns the interface a new registry entry.
+        var registryID: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(interfaceService, &registryID) == KERN_SUCCESS else { return nil }
         let devClass = ioClassName(deviceService)
         print("[UVC Discovery]   Device service class: \(devClass)")
 
@@ -71,6 +83,18 @@ enum UVCDeviceDiscovery {
         let locationID = UInt32(registryInt(deviceService, key: kUSBDevicePropertyLocationID) ?? 0)
         let vendorID   = UInt16(registryInt(deviceService, key: kUSBVendorID) ?? 0)
         let productID  = UInt16(registryInt(deviceService, key: kUSBProductID) ?? 0)
+        let serialNumber = registryString(deviceService, key: kUSBSerialNumberString)
+            ?? registryString(deviceService, key: "USB Serial Number")
+        snapshot.usbNames.insert(name)
+        if let serialNumber, !serialNumber.isEmpty {
+            snapshot.physicalIdentities.insert(
+                PhysicalCameraIdentity(vendorID: vendorID, productID: productID,
+                                       interface: vcInterfaceNumber, serialNumber: serialNumber)
+            )
+        }
+        if let existing = existingDevices.first(where: { $0.registryID == registryID }) {
+            return existing
+        }
 
         print("[UVC Discovery]   \(name) VID:0x\(String(vendorID, radix: 16)) PID:0x\(String(productID, radix: 16)) LOC:0x\(String(locationID, radix: 16))")
 
@@ -113,7 +137,9 @@ enum UVCDeviceDiscovery {
             name: name,
             locationID: locationID,
             vendorID: vendorID,
-            productID: productID
+            productID: productID,
+            registryID: registryID,
+            serialNumber: serialNumber
         )
 
         if let data = configData {
@@ -233,5 +259,60 @@ enum UVCDeviceDiscovery {
             guard let base = ptr.baseAddress else { return "" }
             return String(cString: base)
         }
+    }
+}
+
+
+/// AVFoundation may register after IOKit, or omit a video arrival entirely.
+/// Subscribe to the USB interface independently so the UI can distinguish those cases.
+final class USBVideoDiscoveryObserver: @unchecked Sendable {
+    private let port: IONotificationPortRef
+    private var arrivals: io_iterator_t = 0
+    private var removals: io_iterator_t = 0
+    private let onChange: @Sendable () -> Void
+
+    init?(onChange: @escaping @Sendable () -> Void) {
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return nil }
+        self.port = port
+        self.onChange = onChange
+
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let arrivalStatus = IOServiceAddMatchingNotification(
+            port, kIOFirstMatchNotification, UVCDeviceDiscovery.videoInterfaceMatching(),
+            Self.notification, context, &arrivals
+        )
+        let removalStatus = IOServiceAddMatchingNotification(
+            port, kIOTerminatedNotification, UVCDeviceDiscovery.videoInterfaceMatching(),
+            Self.notification, context, &removals
+        )
+        guard arrivalStatus == KERN_SUCCESS, removalStatus == KERN_SUCCESS else { return nil }
+
+        // IOKit arms notifications only after the initial iterators are drained.
+        _ = Self.drain(arrivals)
+        _ = Self.drain(removals)
+        IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+    }
+
+    deinit {
+        IONotificationPortSetDispatchQueue(port, nil)
+        IONotificationPortDestroy(port)
+        if arrivals != 0 { IOObjectRelease(arrivals) }
+        if removals != 0 { IOObjectRelease(removals) }
+    }
+
+    private static let notification: IOServiceMatchingCallback = { context, iterator in
+        guard drain(iterator), let context else { return }
+        Unmanaged<USBVideoDiscoveryObserver>.fromOpaque(context).takeUnretainedValue().onChange()
+    }
+
+    private static func drain(_ iterator: io_iterator_t) -> Bool {
+        var found = false
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            found = true
+            IOObjectRelease(service)
+            service = IOIteratorNext(iterator)
+        }
+        return found
     }
 }

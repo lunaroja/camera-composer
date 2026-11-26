@@ -2,7 +2,14 @@ import Foundation
 
 /// Information about a detected camera, combining AVFoundation metadata with the UVC device.
 struct CameraInfo: Identifiable, Sendable, Equatable {
-    static func == (lhs: CameraInfo, rhs: CameraInfo) -> Bool { lhs.id == rhs.id }
+    static func == (lhs: CameraInfo, rhs: CameraInfo) -> Bool {
+        lhs.id == rhs.id && lhs.uvcDevice === rhs.uvcDevice
+    }
+    func mightBeCamera(_ previous: PhysicalCameraIdentity?) -> Bool {
+        guard let previous, let current = uvcDevice?.physicalIdentity else { return true }
+        return current == previous
+    }
+
     let id: String          // AVCaptureDevice.uniqueID (persistent key for UserDefaults)
     let name: String        // User-facing device name
     let modelID: String     // Model identifier (may contain vendor:product)

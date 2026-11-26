@@ -3,92 +3,175 @@ import SwiftUI
 struct MainWindowView: View {
     @Environment(CameraManager.self) private var cameraManager
     @Environment(CameraViewModel.self) private var viewModel
+    @Environment(CameraPreviewController.self) private var previewController
+    @State private var inspector: Inspector = .controls
+    @State private var magnified = false
+    @State private var previewPaused = false
 
-    private let defaultPreviewHeight: CGFloat = 240
-    private let minimumSettingsWidth: CGFloat = 900
-
-    var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                // Header
-                HStack {
-                    if viewModel.showingSettings {
-                        Text("Settings")
-                            .font(.headline)
-                    } else {
-                        CameraPickerView()
-                        if viewModel.hasSupportedControls {
-                            Button("Reset All") {
-                                viewModel.resetToDefaults()
-                            }
-                            .keyboardShortcut("r", modifiers: .command)
-                        }
-                    }
-                    Spacer()
-                    Button {
-                        withAnimation { viewModel.showingSettings.toggle() }
-                    } label: {
-                        Image(systemName: viewModel.showingSettings ? "camera" : "gear")
-                    }
-                    .keyboardShortcut(",", modifiers: .command)
-                }
-                .padding()
-                .background(.bar)
-
-                Divider()
-
-                if viewModel.showingSettings {
-                    SettingsView()
-                        .frame(width: settingsWidth(for: geometry.size.width))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if viewModel.isLoading {
-                    ProgressView("Loading camera controls…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if viewModel.selectedCamera != nil {
-                    VSplitView {
-                        CameraPreviewView(cameraID: viewModel.selectedCamera?.id)
-                            .frame(
-                                minWidth: 0,
-                                maxWidth: .infinity,
-                                minHeight: defaultPreviewHeight,
-                                idealHeight: geometry.size.height / 2,
-                                maxHeight: geometry.size.height / 2
-                            )
-                            .background(.black)
-                            .layoutPriority(1)
-
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 12) {
-                                ControlSection(title: "Image", controls: [
-                                    .brightness, .contrast, .saturation, .sharpness, .gamma
-                                ])
-                                ExposureSection()
-                                FocusSection()
-                                WhiteBalanceSection()
-                                AntiFlickerSection()
-                                PresetsSection()
-                            }
-                            .padding()
-                            .frame(width: settingsWidth(for: geometry.size.width))
-                            .frame(maxWidth: .infinity)
-                        }
-                        .scrollContentBackground(.hidden)
-                    }
-                } else {
-                    ContentUnavailableView(
-                        "No Camera Selected",
-                        systemImage: "camera",
-                        description: Text("Connect a USB UVC camera and select it from the menu above.")
-                    )
-                }
-            }
-        }
-        .frame(minWidth: 400, minHeight: 500)
-        .navigationTitle("Camera Controls")
+    private enum Inspector: String, CaseIterable {
+        case controls = "Controls"
+        case presets = "Presets"
     }
 
-    private func settingsWidth(for availableWidth: CGFloat) -> CGFloat {
-        min(availableWidth, minimumSettingsWidth)
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if viewModel.showingSettings {
+                ScrollView {
+                    SettingsView()
+                        .frame(maxWidth: 640)
+                        .padding(24)
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                HSplitView {
+                    stage
+                        .frame(minWidth: 370, idealWidth: 720, maxWidth: .infinity)
+                    controlRail
+                        .frame(minWidth: 275, idealWidth: 310, maxWidth: 400)
+                }
+                Divider()
+                connectionBar
+            }
+        }
+        .frame(minWidth: 700, minHeight: 480)
+        .navigationTitle("Camera Bench")
+        .tint(.teal)
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "camera.aperture")
+                .font(.system(size: 23, weight: .medium))
+                .foregroundStyle(.teal)
+                .accessibilityHidden(true)
+            CameraPickerView()
+            Spacer()
+            Button {
+                viewModel.showingSettings.toggle()
+            } label: {
+                Label(viewModel.showingSettings ? "Back to camera" : "Settings",
+                      systemImage: viewModel.showingSettings ? "arrow.left" : "gearshape")
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private var stage: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12).fill(.black)
+                if let camera = viewModel.selectedCamera, !previewPaused {
+                    CameraPreviewView(cameraID: camera.id, releaseImmediatelyWhenRemoved: true,
+                                      magnification: magnified ? 2 : 1, requiresActiveWindow: false)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    if let message = previewController.status.placeholder {
+                        previewMessage(message, icon: "video.slash")
+                    }
+                } else if previewPaused, viewModel.selectedCamera != nil {
+                    previewMessage("Preview paused", icon: "pause")
+                } else {
+                    previewMessage(viewModel.lastSelectedCameraID == nil ? "Choose a camera" : "Waiting for camera",
+                                   icon: "video.slash")
+                }
+            }
+            HStack {
+                Button {
+                    previewPaused.toggle()
+                } label: {
+                    Label(previewPaused ? "Resume Preview" : "Pause Preview",
+                          systemImage: previewPaused ? "play" : "pause")
+                }
+                Spacer()
+                Toggle(isOn: $magnified) {
+                    Label("2× Focus Check", systemImage: "plus.magnifyingglass")
+                }
+                .toggleStyle(.button)
+                .help("Magnifies the center of this preview without changing the camera output")
+                .disabled(previewPaused)
+            }
+            .disabled(viewModel.selectedCamera == nil)
+        }
+        .padding(16)
+    }
+
+    private func previewMessage(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.headline)
+            .foregroundStyle(.white)
+            .padding(14)
+            .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+    }
+
+    private var controlRail: some View {
+        VStack(spacing: 12) {
+            Picker("Inspector", selection: $inspector) {
+                ForEach(Inspector.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if inspector == .presets, viewModel.hasSupportedControls {
+                        PresetsSection()
+                    } else if inspector == .controls, viewModel.hasSupportedControls {
+                        FocusSection()
+                        ExposureSection()
+                        WhiteBalanceSection()
+                        ControlSection(title: "Image", controls: [
+                            .brightness, .contrast, .saturation, .sharpness, .gamma
+                        ])
+                        AntiFlickerSection()
+                    } else if viewModel.isLoading {
+                        ProgressView("Reading camera controls…")
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Text(viewModel.selectedCamera == nil ? "Connect and select a camera to adjust its settings."
+                             : "Hardware controls are unavailable for this camera.")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+
+            if viewModel.hasSupportedControls, inspector == .controls {
+                Button("Reset Controls") { viewModel.resetToDefaults() }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .padding(14)
+        .background(.background.secondary)
+    }
+
+    private var connectionBar: some View {
+        HStack(spacing: 9) {
+            Image(systemName: viewModel.hasSupportedControls ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(viewModel.hasSupportedControls ? .teal : .secondary)
+                .accessibilityHidden(true)
+            Text(viewModel.connectionSummary)
+                .lineLimit(1)
+                .help(viewModel.connectionSummary)
+            Spacer()
+            Button {
+                cameraManager.retryDiscovery()
+                previewController.retryPreview()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .help("Check for cameras and retry the selected preview")
+        }
+        .font(.callout)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 }
 

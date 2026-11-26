@@ -2,6 +2,22 @@
 import Observation
 import SwiftUI
 
+enum CameraPreviewStatus: Sendable {
+    case idle, waiting, live, busy, awaitingPermission, needsPermission, unavailable
+
+    var placeholder: String? {
+        switch self {
+        case .idle: "Preview inactive"
+        case .waiting: "Starting preview…"
+        case .live: nil
+        case .busy: "Camera in use by another app"
+        case .awaitingPermission: "Allow camera access in the macOS prompt"
+        case .needsPermission: "Allow camera access in System Settings"
+        case .unavailable: "Preview unavailable"
+        }
+    }
+}
+
 /// Owns the single capture session shared by every preview surface.
 ///
 /// MenuBarExtra content can be dismantled and recreated frequently. Keeping the
@@ -11,6 +27,7 @@ import SwiftUI
 @Observable
 final class CameraPreviewController: @unchecked Sendable {
     @ObservationIgnored let session = AVCaptureSession()
+    @MainActor private(set) var status: CameraPreviewStatus = .idle
 
     @ObservationIgnored private let sessionQueue = DispatchQueue(
         label: "com.macwebcamcontroller.preview.session",
@@ -74,6 +91,21 @@ final class CameraPreviewController: @unchecked Sendable {
         }
     }
 
+    func retryPreview() {
+        sessionQueue.async { [weak self] in
+            guard let self, let id = self.desiredCameraID else { return }
+            self.releaseCaptureGraph(clearDeviceObservation: false)
+            self.configureAndStart(cameraID: id)
+        }
+    }
+
+    private func publish(_ status: CameraPreviewStatus, cameraID: String?) {
+        Task { @MainActor [weak self] in
+            guard let self, self.desiredCameraID == cameraID else { return }
+            self.status = status
+        }
+    }
+
     /// Detaches a surface. The delayed stop absorbs rapid menu-popover
     /// close/reopen cycles without tearing down the camera graph each time.
     func detach(_ consumerID: UUID, immediately: Bool = false) {
@@ -93,6 +125,7 @@ final class CameraPreviewController: @unchecked Sendable {
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, !self.hasConsumers else { return }
             self.releaseCaptureGraph(clearDeviceObservation: true)
+            self.publish(.idle, cameraID: nil)
         }
         pendingStop = workItem
         stateLock.unlock()
@@ -116,10 +149,25 @@ final class CameraPreviewController: @unchecked Sendable {
         return consumers.values.first
     }
 
-    private func configureAndStart(cameraID: String) {
-        guard let device = AVCaptureDevice(uniqueID: cameraID) else {
+    private func configureAndStart(cameraID: String, retry: Int = 0) {
+        guard desiredCameraID == cameraID else { return }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .notDetermined:
+            publish(.awaitingPermission, cameraID: cameraID)
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] _ in
+                self?.sessionQueue.async { [weak self] in self?.configureAndStart(cameraID: cameraID) }
+            }
+            return
+        case .authorized:
+            break
+        default:
+            publish(.needsPermission, cameraID: cameraID)
+            return
+        }
+
+        guard let device = AVCaptureDevice(uniqueID: cameraID), device.isConnected else {
             releaseCaptureGraph(clearDeviceObservation: true)
-            print("[Preview] Could not find camera \(cameraID)")
+            retryStart(cameraID: cameraID, attempt: retry)
             return
         }
 
@@ -129,7 +177,7 @@ final class CameraPreviewController: @unchecked Sendable {
         // FaceTime, OBS, or any other application using the camera.
         guard !device.isInUseByAnotherApplication else {
             releaseCaptureGraph(clearDeviceObservation: false)
-            print("[Preview] Camera is in use by another application; yielding preview")
+            publish(.busy, cameraID: cameraID)
             return
         }
 
@@ -141,7 +189,7 @@ final class CameraPreviewController: @unchecked Sendable {
                   session.canAddInput(input) else {
                 session.commitConfiguration()
                 configuredDeviceID = nil
-                print("[Preview] Could not configure camera \(cameraID)")
+                retryStart(cameraID: cameraID, attempt: retry)
                 return
             }
 
@@ -151,12 +199,30 @@ final class CameraPreviewController: @unchecked Sendable {
         }
 
         if hasConsumers, !session.isRunning {
+            publish(.waiting, cameraID: cameraID)
             session.startRunning()
+        }
+        if session.isRunning {
+            publish(.live, cameraID: cameraID)
+        } else {
+            releaseCaptureGraph(clearDeviceObservation: false)
+            retryStart(cameraID: cameraID, attempt: retry)
+        }
+    }
+
+    private func retryStart(cameraID: String, attempt: Int) {
+        guard attempt < 2 else {
+            publish(.unavailable, cameraID: cameraID)
+            return
+        }
+        publish(.waiting, cameraID: cameraID)
+        sessionQueue.asyncAfter(deadline: .now() + 0.5 * Double(attempt + 1)) { [weak self] in
+            self?.configureAndStart(cameraID: cameraID, retry: attempt + 1)
         }
     }
 
     private func observeExternalUse(of device: AVCaptureDevice) {
-        guard observedDevice?.uniqueID != device.uniqueID else { return }
+        guard observedDevice !== device else { return }
 
         deviceUsageObservation = nil
         observedDevice = device
@@ -177,6 +243,7 @@ final class CameraPreviewController: @unchecked Sendable {
 
         if isInUse {
             releaseCaptureGraph(clearDeviceObservation: false)
+            publish(.busy, cameraID: cameraID)
         } else if let desiredCameraID {
             configureAndStart(cameraID: desiredCameraID)
         }
@@ -203,14 +270,19 @@ final class CameraPreviewController: @unchecked Sendable {
 
     private func restartAfterInterruption() {
         sessionQueue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, let cameraID = self.desiredCameraID else { return }
+            guard let self, !self.session.isRunning, let cameraID = self.desiredCameraID else { return }
+            self.releaseCaptureGraph(clearDeviceObservation: false)
             self.configureAndStart(cameraID: cameraID)
         }
     }
 
     private func yieldAfterInterruption() {
         sessionQueue.async { [weak self] in
-            self?.releaseCaptureGraph(clearDeviceObservation: false)
+            guard let self else { return }
+            self.releaseCaptureGraph(clearDeviceObservation: false)
+            if let id = self.desiredCameraID {
+                self.publish(.waiting, cameraID: id)
+            }
         }
     }
 }
@@ -232,20 +304,27 @@ struct CameraPreviewView: NSViewRepresentable {
     @Environment(CameraPreviewController.self) private var previewController
     let cameraID: String?
     let releaseImmediatelyWhenRemoved: Bool
+    let magnification: CGFloat
+    let requiresActiveWindow: Bool
 
-    init(cameraID: String?, releaseImmediatelyWhenRemoved: Bool = false) {
+    init(cameraID: String?, releaseImmediatelyWhenRemoved: Bool = false,
+         magnification: CGFloat = 1, requiresActiveWindow: Bool = true) {
         self.cameraID = cameraID
         self.releaseImmediatelyWhenRemoved = releaseImmediatelyWhenRemoved
+        self.magnification = magnification
+        self.requiresActiveWindow = requiresActiveWindow
     }
 
     func makeNSView(context: Context) -> CameraPreviewNSView {
         CameraPreviewNSView(
             controller: previewController,
-            releaseImmediatelyWhenRemoved: releaseImmediatelyWhenRemoved
+            releaseImmediatelyWhenRemoved: releaseImmediatelyWhenRemoved,
+            requiresActiveWindow: requiresActiveWindow
         )
     }
 
     func updateNSView(_ nsView: CameraPreviewNSView, context: Context) {
+        nsView.updateMagnification(magnification)
         nsView.updateDevice(cameraID)
     }
 
@@ -265,11 +344,15 @@ final class CameraPreviewNSView: NSView {
     private var isAttached = false
     private var isObservingApplication = false
     private weak var observedWindow: NSWindow?
+    private let requiresActiveWindow: Bool
     private let previewLayer: AVCaptureVideoPreviewLayer
+    private var magnification: CGFloat = 1
 
-    init(controller: CameraPreviewController, releaseImmediatelyWhenRemoved: Bool) {
+    init(controller: CameraPreviewController, releaseImmediatelyWhenRemoved: Bool,
+         requiresActiveWindow: Bool) {
         self.controller = controller
         self.releaseImmediatelyWhenRemoved = releaseImmediatelyWhenRemoved
+        self.requiresActiveWindow = requiresActiveWindow
         self.previewLayer = AVCaptureVideoPreviewLayer()
         super.init(frame: .zero)
 
@@ -291,7 +374,10 @@ final class CameraPreviewNSView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        previewLayer.frame = bounds
+        let width = bounds.width * magnification
+        let height = bounds.height * magnification
+        previewLayer.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                    width: width, height: height)
         CATransaction.commit()
     }
 
@@ -299,6 +385,12 @@ final class CameraPreviewNSView: NSView {
         super.viewDidMoveToWindow()
         observeWindow(window)
         updatePresentationState()
+    }
+
+    func updateMagnification(_ value: CGFloat) {
+        guard magnification != value else { return }
+        magnification = value
+        needsLayout = true
     }
 
     func updateDevice(_ deviceID: String?) {
@@ -444,11 +536,10 @@ final class CameraPreviewNSView: NSView {
         guard let deviceID = currentDeviceID,
               let window,
               !window.isMiniaturized,
-              window.isKeyWindow,
               !NSApp.isHidden,
-              NSApp.isActive else {
-            let shouldReleaseImmediately = window?.isMiniaturized == true ||
-                window?.isKeyWindow == false || NSApp.isHidden || !NSApp.isActive
+              !requiresActiveWindow || (window.isKeyWindow && NSApp.isActive) else {
+            let shouldReleaseImmediately = window?.isMiniaturized == true || NSApp.isHidden ||
+                (requiresActiveWindow && (window?.isKeyWindow == false || !NSApp.isActive))
             detachFromSession(immediately: shouldReleaseImmediately)
             return
         }
@@ -485,7 +576,7 @@ final class CameraPreviewNSView: NSView {
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
-        detachFromSession(immediately: true)
+        updatePresentationState()
     }
 
     @objc private func applicationDidBecomeActive(_ notification: Notification) {
@@ -493,6 +584,6 @@ final class CameraPreviewNSView: NSView {
     }
 
     @objc private func applicationDidResignActive(_ notification: Notification) {
-        detachFromSession(immediately: true)
+        updatePresentationState()
     }
 }

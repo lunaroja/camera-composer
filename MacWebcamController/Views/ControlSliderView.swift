@@ -57,6 +57,12 @@ struct ControlSliderView<Accessory: View>: View {
                                     onValueChanged(snapped)
                                 }
                             },
+                            onDiscreteChange: { value in
+                                debounceTask?.cancel()
+                                let snapped = snapToValidValue(value)
+                                localValue = Double(snapped)
+                                onValueChanged(snapped)
+                            },
                             onDoubleClick: {
                                 resetToDefault()
                             }
@@ -141,17 +147,20 @@ private struct DoubleClickSlider: NSViewRepresentable {
 
     let range: ClosedRange<Double>
     let onEditingChanged: (Bool) -> Void
+    let onDiscreteChange: (Double) -> Void
     let onDoubleClick: () -> Void
 
     init(
         value: Binding<Double>,
         in range: ClosedRange<Double>,
         onEditingChanged: @escaping (Bool) -> Void,
+        onDiscreteChange: @escaping (Double) -> Void,
         onDoubleClick: @escaping () -> Void
     ) {
         _value = value
         self.range = range
         self.onEditingChanged = onEditingChanged
+        self.onDiscreteChange = onDiscreteChange
         self.onDoubleClick = onDoubleClick
     }
 
@@ -193,8 +202,12 @@ private struct DoubleClickSlider: NSViewRepresentable {
             self.parent = parent
         }
 
-        @objc func valueChanged(_ sender: NSSlider) {
-            parent.value = sender.doubleValue
+        @objc func valueChanged(_ sender: ResettableNSSlider) {
+            if sender.isTrackingMouse {
+                parent.value = sender.doubleValue
+            } else {
+                parent.onDiscreteChange(sender.doubleValue)
+            }
         }
 
         func editingChanged(_ editing: Bool) {

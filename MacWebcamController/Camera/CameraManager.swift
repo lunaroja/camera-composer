@@ -1,15 +1,20 @@
 import AVFoundation
 import Observation
+import AppKit
 
 /// Discovers cameras via AVFoundation and matches them to UVC IOKit devices.
 @Observable
 @MainActor
 final class CameraManager {
     private(set) var cameras: [CameraInfo] = []
+    @ObservationIgnored var onDiscovery: (([CameraInfo], Set<String>, Set<PhysicalCameraIdentity>) -> Void)?
 
     private var discoverySession: AVCaptureDevice.DiscoverySession?
     private var refreshInProgress = false
     private var refreshPending = false
+    private var retryTask: Task<Void, Never>?
+    private var usbObserver: USBVideoDiscoveryObserver?
+    private var uvcDevices: [UVCDevice] = []
     // Observers stored outside @Observable tracking so deinit can release them
     // without hitting actor-isolation restrictions.
     private let observerBox = NotificationObserverBox()
@@ -31,15 +36,15 @@ final class CameraManager {
             position: .unspecified
         )
         discoverySession = session
+        usbObserver = USBVideoDiscoveryObserver { [weak self] in
+            Task { @MainActor in self?.retryDiscovery() }
+        }
 
         observerBox.connected = NotificationCenter.default.addObserver(
             forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                // Delay so IOKit finishes enumerating the USB device before we probe it.
-                // Without this, GET_MIN requests fail and controls are incorrectly greyed out.
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                self?.refreshCameras()
+                self?.retryDiscovery()
             }
         }
 
@@ -49,7 +54,25 @@ final class CameraManager {
             Task { @MainActor in self?.refreshCameras() }
         }
 
+        observerBox.wake = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.retryDiscovery() }
+        }
+
+        retryDiscovery()
+    }
+
+    // AVFoundation and IOKit can publish the same connection at different times.
+    func retryDiscovery() {
+        retryTask?.cancel()
         refreshCameras()
+        retryTask = Task { [weak self] in
+            for delay in [400, 900, 1_600] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                self?.refreshCameras()
+            }
+        }
     }
 
     // MARK: - Disconnect Notification
@@ -68,17 +91,20 @@ final class CameraManager {
         // Capture avDevices as Sendable array values before launching detached task
         let deviceNames = avDevices.map { ($0.uniqueID, $0.localizedName, $0.modelID) }
 
+        let previousDevices = uvcDevices
         Task.detached {
-            let uvcDevices = UVCDeviceDiscovery.discoverDevices()
+            let snapshot = UVCDeviceDiscovery.discoverDevices(reusing: previousDevices)
             let infos = deviceNames.map { (uniqueID, localizedName, modelID) in
                 CameraManager.matchCameraFrom(
                     uniqueID: uniqueID, localizedName: localizedName, modelID: modelID,
-                    uvcDevices: uvcDevices
+                    uvcDevices: snapshot.devices
                 )
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.uvcDevices = snapshot.devices
                 self.cameras = infos
+                self.onDiscovery?(infos, snapshot.usbNames, snapshot.physicalIdentities)
                 self.refreshInProgress = false
 
                 if self.refreshPending {
@@ -134,7 +160,8 @@ final class CameraManager {
 
         // 3. Name similarity as last resort.
         if uvcDevice == nil {
-            uvcDevice = uvcDevices.first(where: { nameSimilar($0.name, localizedName) })
+            let candidates = uvcDevices.filter { nameSimilar($0.name, localizedName) }
+            if candidates.count == 1 { uvcDevice = candidates.first }
             print("[CameraManager]   Name match: \(uvcDevice != nil)")
         }
 
@@ -210,9 +237,11 @@ final class CameraManager {
 private final class NotificationObserverBox: @unchecked Sendable {
     var connected: Any?
     var disconnected: Any?
+    var wake: Any?
 
     deinit {
         if let obs = connected    { NotificationCenter.default.removeObserver(obs) }
         if let obs = disconnected { NotificationCenter.default.removeObserver(obs) }
+        if let obs = wake { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
     }
 }

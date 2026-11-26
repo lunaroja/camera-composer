@@ -1,179 +1,44 @@
-# MacWebcamController
+# Camera Bench
 
-A lightweight macOS menu bar app for controlling the image settings exposed by UVC-compatible USB cameras. Adjust brightness, contrast, saturation, white balance, exposure, focus, and other supported controls from the menu bar or a standalone window with a live preview.
+Camera Bench is a native macOS utility for USB webcams. The main window puts a large local preview beside manual focus, exposure, white balance, image controls and presets. The menu bar gives you access to controls during a call. It is based on [MacWebcamController](https://github.com/CaskLabs/MacWebcamController) and keeps the original MIT license and attribution.
 
-<p align="center">
-  <img src="docs/images/macwebcamcontroller-ugreen-transparent.png" alt="MacWebcamController window showing a live camera preview, image controls, and presets" width="500">
-</p>
+## Use it with an Opal C1
 
-> **Inspired by [CameraController](https://github.com/itaybre/CameraController)**,
-> which is no longer actively maintained. MacWebcamController is a
-> modern, open-source rewrite built with SwiftUI and native IOKit.
+1. Connect the camera and choose **Opal C1** in Camera Bench. Approve macOS camera access when you want to use the local preview.
+2. Turn off **Auto Focus**, then adjust **Focus**. The app shows the camera's reported UVC value, which may not correspond directly to a distance in meters.
+3. Use **2× Focus Check** to inspect the center of the preview. This only changes the local preview. Use **Pause Preview**, close the window, or hide the app to release it. The preview yields when another app uses the camera.
+4. In a meeting app, choose the physical camera **Opal C1**. Hardware settings apply to the physical camera. Close Composer while adjusting hardware controls if it holds the USB device open.
 
-> [!NOTE]
-> MacWebcamController is still a work in progress. Some features may not work as expected, and bugs are possible. Bug reports and feedback are welcome.
----
+Camera Bench keeps your selection and focus mode on each Mac. It retries discovery after a connection or wake and checks that saved manual focus was restored by reading the camera back. Across ports it can follow an unambiguous USB serial identity when available. The bottom status shows what macOS has detected. Use **Refresh** to retry discovery and the local preview.
 
-## Features
+During a hub handoff, **Waiting for camera** means macOS has yet to list the selected camera. **Detected over USB · Waiting for macOS video** means the USB interface has arrived but AVFoundation has yet to list the camera. **Hardware controls unavailable** means macOS lists the camera but Camera Bench could not open or probe its controls. A successful control restore is independent of whether another app is currently using the video feed.
 
-- 📷 **Supports UVC-compliant USB cameras** and automatically shows the controls each device reports
-- 🖥️ **Menu bar mode** and 🪟 **Standalone window mode**
-- 🎥 **Live camera preview** in the full window and, optionally, directly in the menu bar popover
-- 🤖 **Auto exposure, auto white balance & auto focus toggles**
-- 💾 **Camera presets**
-- 🔄 **Per-camera settings persistence**, including automatic restore after reconnecting or changing USB ports
-- 🔃 **Reset all controls to device defaults** — one-click button in the menu bar and full window
-- 🚀 **Launch at Login**
-- 🍎 **Native macOS app** — built with SwiftUI + AppKit, no external dependencies
-  
----
+Camera Bench uses standard USB Video Class controls. Opal Composer still provides its proprietary effects, virtual camera and firmware maintenance. Camera Bench runs locally, without recording, transmitting or saving preview frames. Camera preferences and USB matching are local to each Mac.
 
-## Requirements
+## Build and test
 
-- **macOS 26 (Tahoe)** or later on Apple Silicon
-- An external USB UVC-compliant camera for hardware controls
-  _(built-in, Continuity, and virtual cameras may appear for preview, but normally do not expose controls through the direct USB UVC layer)_
-- Xcode 26 or later (to build from source)
+Use macOS 26 or later on Apple silicon, with Xcode 26 or later. Select the full Xcode installation with `xcode-select` or `DEVELOPER_DIR`. Open `MacWebcamController.xcodeproj` and choose the **MacWebcamController** scheme.
 
----
+Run the local suite with an ad-hoc signed test host:
 
-## Installation
-
-### Prebuilt release
-Download the latest version from the [GitHub Releases page](https://github.com/CaskLabs/MacWebcamController/releases), move MacWebcamController.app to your Applications folder, and open it.
-
->[!NOTE]
-> Current builds are unsigned and not notarized.
-> If macOS blocks the app, allow it under System Settings → Privacy & Security → Open Anyway.
->
-> Alternatively:
->
-> ```bash
-> xattr -dr com.apple.quarantine /Applications/MacWebcamController.app
-> ```
-
-### Homebrew
-```bash
-brew install --cask CaskLabs/tap/macwebcamcontroller
+```sh
+xcodebuild -project MacWebcamController.xcodeproj -scheme MacWebcamController \
+  -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual test
 ```
 
-The same signing limitation applies to the current Homebrew cask artifact.
+## Sign an internal copy
 
+With an Apple Development identity and private key already in the local Keychain:
 
-### Build from Source
-1. Clone the repository.
-2. Open `MacWebcamController.xcodeproj` in Xcode 26 or later.
-3. Select your Mac and build and run with ⌘R.
-   
-No additional configuration is needed — the app has the sandbox disabled to allow direct IOKit USB access.
-
----
-
-## Usage
-
-- **Menu bar icon (left-click)** — opens the compact popover with a camera picker and quick sliders for brightness, contrast, white balance, exposure and focus. Only supported quick controls are shown.
-- **Menu bar icon (right-click)** — shows a context menu with "Open Full Controls", "Settings", and "Quit"
-- **Auto toggles** — Auto Exposure toggle appears above the exposure slider in both the popover and the full window; Auto White Balance and Auto Focus work the same way
-- **Reset button** — the ↺ button in the menu bar and "Reset All" in the full window reset supported manual controls to their device defaults. Controls currently managed by an enabled auto mode are skipped, and the auto modes themselves are not changed.
-- **Full controls** — click "Open Full Controls" (or right-click the icon) to open the main window with all UVC controls organised in collapsible sections
-- **Menu bar preview** — enable "Show Camera Preview in Menu Bar" in Settings to add a 16:9 live preview to the compact popover
-- **Settings** — click the gear icon in the popover footer, the main window, or the menu bar icon's right-click menu to open the settings page (appearance, menu bar preview, launch at login)
-- **Presets** — in the Presets section, click + to save the current settings as a named preset; apply, update, or delete presets at any time
-
-Settings are restored automatically when the camera is selected again with the same AVFoundation device ID. If a selected camera is moved to another USB port while the app remains running, the app also attempts an in-session name-based migration. This fallback is not guaranteed across an app restart or when multiple cameras share the same name.
-
----
-
-## Architecture
-
-```
-MacWebcamController/
-├── MacWebcamControllerApp.swift   # App entry point, AppDelegate, status bar right-click menu, dock icon management
-├── UVC/
-│   ├── UVCConstants.swift         # UVC spec constants (request codes, descriptor types)
-│   ├── UVCControl.swift           # Enum of all UVC controls with selectors and data lengths
-│   ├── UVCControlProber.swift     # Experimental capability prober (not wired into the current UI)
-│   ├── UVCDescriptorParser.swift  # Parses config descriptors → PU/CT IDs and bmControls
-│   ├── UVCDevice.swift            # IOUSBHostDevice wrapper: getValue / setValue
-│   └── UVCDeviceDiscovery.swift   # IOKit matching for Video Control interfaces
-├── Camera/
-│   ├── CameraManager.swift        # AVFoundation discovery + hot-plug detection
-│   └── CameraInfo.swift           # Per-camera data model (name, IDs, UVCDevice)
-├── ViewModel/
-│   ├── CameraViewModel.swift      # @Observable bridge between UVC hardware and SwiftUI
-│   └── ControlState.swift         # Per-control state: current, min, max, default, resolution
-├── Views/
-│   ├── MenuBarView.swift          # Compact popover with quick controls
-│   ├── MainWindowView.swift       # Full control window with collapsible sections
-│   ├── ControlSliderView.swift    # Reusable slider with immediate visual response
-│   ├── CameraPickerView.swift     # Camera selection dropdown
-│   ├── CameraPreviewView.swift    # Shared AVCaptureSession controller and preview view
-│   └── SettingsView.swift         # Inline settings (appearance, launch at login)
-└── Persistence/
-    └── SettingsPersistence.swift  # UserDefaults persistence + preset JSON storage
+```sh
+./scripts/build-internal.sh
 ```
 
-**Tech stack:**
-- UI: SwiftUI + AppKit
-- Camera discovery: AVFoundation
-- UVC control: IOKit / IOUSBHost (direct USB control requests, no external libraries)
-- Persistence: UserDefaults (per camera, primarily matched by AVFoundation device ID)
-- Concurrency: Swift 6 strict concurrency, dedicated serial DispatchQueue for IOKit I/O
-- Tests: XCTest coverage for UVC descriptor parsing, value encoding, settings persistence, and parts of camera matching
+The script builds, signs with hardened runtime and verifies the bundle. It prints the path to the result. Set `CAMERA_BENCH_SIGNING_IDENTITY` if the machine has more than one Apple Development identity. `CAMERA_BENCH_BUILD_DIR` overrides the build directory. Use this build on development Macs. Developer ID distribution and notarization are separate release steps.
 
----
+## Verify a two-host hub handoff
 
-## Supported UVC Controls
+Keep the Opal C1 connected to the display. On each host, select it, turn off autofocus and set a known manual focus value. Switch the display to the other host and back. Verify a live picture in the meeting app or Camera Bench and restoration of the selected camera, autofocus mode and manual focus value on each Mac. Repeat after sleep and after relaunching Camera Bench. Capture the stage shown in its status bar if recovery fails.
 
-| Control                | Unit             | Signed |
-|------------------------|------------------|--------|
-| Brightness             | Processing Unit  | yes    |
-| Contrast               | Processing Unit  | no     |
-| Saturation             | Processing Unit  | no     |
-| Sharpness              | Processing Unit  | no     |
-| Gamma                  | Processing Unit  | no     |
-| White Balance (temp)   | Processing Unit  | no     |
-| Gain                   | Processing Unit  | no     |
-| Backlight Compensation | Processing Unit  | no     |
-| Powerline Frequency    | Processing Unit  | no     |
-| Exposure (absolute)    | Camera Terminal  | no     |
-| Focus (absolute)       | Camera Terminal  | no     |
-
-Not all cameras support all controls — unsupported controls are automatically hidden in both the menu bar popover and the full window.
-Auto exposure, auto white balance and auto focus toggles are shown only when the camera reports support for them.
-
----
-
-## Privacy and Security
-
-- Camera frames are only used for the local live view. The app does not record or transmit video.
-- Camera settings and presets are stored locally.
-- The app contains no analytics, accounts, network services, or external runtime dependencies.
-- The current build of this app are not signed, notarized or made for general distribution.
-
----
-
-## References
-
-- [USB Video Class 1.5 Specification](https://www.usb.org/document-library/video-class-v15-document-set)
-- [CameraController](https://github.com/itaybre/CameraController) — original inspiration, Objective-C + IOKit
-- [uvc-util](https://github.com/jtfrey/uvc-util) — CLI reference for UVC descriptor parsing
-
----
-
-## Roadmap
-
-- [ ] Improved release pipeline
-- [ ] Explicit permission, preview, USB-error, and no-UVC states
-- [ ] Stable physical-camera identity across USB ports and app restarts
-- [ ] Complete reset semantics for manual and automatic controls
-- [ ] Hide all unsupported controls consistently
-- [ ] Broader `CameraViewModel`, hardware-mockup, UI, and accessibility test coverage
-- [ ] Improved keyboard support for custom controls
-- [ ] iCloud Sync Settings (optional)
-
----
-
-## Contributing
-
-Contributions are welcome. Open an issue to discuss ideas or bugs, or submit a pull request directly.
+For a public issue, report OS and app versions, the switch sequence, whether the camera appears in System Information under USB and Camera, and the status text. Keep screenshots of live video, private system logs and hardware serial numbers off public issues.
