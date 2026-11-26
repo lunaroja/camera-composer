@@ -1,19 +1,19 @@
-# Camera Bench
+# Camera Composer
 
-Camera Bench is a native macOS utility for USB webcams. The main window puts a widescreen local preview beside a right-hand inspector, with one-click presets above manual focus, exposure, white balance, and image controls. The top bar keeps camera selection, pause, and the 2× focus check visible. The menu bar gives you access to controls during a call. It is based on [MacWebcamController](https://github.com/CaskLabs/MacWebcamController) and keeps the original MIT license and attribution.
+Camera Composer is an open-source macOS camera app. Its goal is to bring Opal Composer-style controls and video features to cameras that macOS supports. Hardware adjustments depend on the controls each camera exposes. The main window puts a widescreen local preview beside a right-hand inspector, with one-click presets above manual focus, exposure, white balance, and image controls. The top bar keeps camera selection, pause, and the 2× focus check visible. The menu bar gives you access to controls during a call. The project started as a fork of [CaskLabs/MacWebcamController](https://github.com/CaskLabs/MacWebcamController) and retains the upstream MIT license, attribution, and commit history.
 
 ## Use it with an Opal C1
 
-1. Connect the camera and choose **Opal C1** in Camera Bench. Approve macOS camera access when you want to use the local preview.
+1. Connect the camera and choose **Opal C1** in Camera Composer. Approve macOS camera access when you want to use the local preview.
 2. Turn off **Auto Focus**, then adjust **Focus**. The app shows the camera's reported UVC value, which may not correspond directly to a distance in meters.
 3. Use **2× Focus Check** to inspect the center of the preview. This only changes the local preview. Use **Pause Preview**, close the window, or hide the app to release it. The preview yields when another app uses the camera.
-4. In a meeting app, choose the physical camera **Opal C1**. Hardware settings apply to the physical camera. Close Composer while adjusting hardware controls if it holds the USB device open.
+4. In a meeting app, choose the physical camera **Opal C1**. Hardware settings apply to the physical camera. Close Opal Composer while adjusting hardware controls if it holds the USB device open.
 
-Camera Bench keeps your selection and focus mode on each Mac. It retries discovery after a connection or wake and checks that saved manual focus was restored by reading the camera back. Across ports it can follow an unambiguous USB serial identity when available. The bottom status shows what macOS has detected. Use **Refresh** to retry discovery and the local preview.
+Camera Composer keeps your selection and focus mode on each Mac. It retries discovery after a connection or wake and checks that saved manual focus was restored by reading the camera back. Across ports it can follow an unambiguous USB serial identity when available. The bottom status shows what macOS has detected. Use **Refresh** to retry discovery and the local preview.
 
-During a hub handoff, **Waiting for camera** means macOS has yet to list the selected camera. **Detected over USB · Waiting for macOS video** means the USB interface has arrived but AVFoundation has yet to list the camera. **Hardware controls unavailable** means macOS lists the camera but Camera Bench could not open or probe its controls. A successful control restore is independent of whether another app is currently using the video feed.
+During a hub handoff, **Waiting for camera** means macOS has yet to list the selected camera. **Detected over USB · Waiting for macOS video** means the USB interface has arrived but AVFoundation has yet to list the camera. **Hardware controls unavailable** means macOS lists the camera but Camera Composer could not open or probe its controls. A successful control restore is independent of whether another app is currently using the video feed.
 
-Camera Bench uses standard USB Video Class controls. Opal Composer still provides its proprietary effects, virtual camera and firmware maintenance. Camera Bench runs locally, without recording, transmitting or saving preview frames. Camera preferences and USB matching are local to each Mac.
+Camera Composer uses standard USB Video Class controls. Opal Composer still provides its proprietary effects, virtual camera and firmware maintenance. Camera Composer runs locally, without recording, transmitting or saving preview frames. Camera preferences and USB matching are local to each Mac.
 
 ## Build and test
 
@@ -39,6 +39,6 @@ The script builds, signs with hardened runtime and verifies the bundle. It print
 
 ## Verify a two-host hub handoff
 
-Keep the Opal C1 connected to the display. On each host, select it, turn off autofocus and set a known manual focus value. Switch the display to the other host and back. Verify a live picture in the meeting app or Camera Bench and restoration of the selected camera, autofocus mode and manual focus value on each Mac. Repeat after sleep and after relaunching Camera Bench. Capture the stage shown in its status bar if recovery fails.
+Keep the Opal C1 connected to the display. On each host, select it, turn off autofocus and set a known manual focus value. Switch the display to the other host and back. Verify a live picture in the meeting app or Camera Composer and restoration of the selected camera, autofocus mode and manual focus value on each Mac. Repeat after sleep and after relaunching Camera Composer. Capture the stage shown in its status bar if recovery fails.
 
 For a public issue, report OS and app versions, the switch sequence, whether the camera appears in System Information under USB and Camera, and the status text. Keep screenshots of live video, private system logs and hardware serial numbers off public issues.

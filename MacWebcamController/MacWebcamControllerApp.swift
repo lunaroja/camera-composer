@@ -87,7 +87,7 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit Camera Bench", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Camera Composer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quitItem)
 
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 2), in: button)
@@ -131,7 +131,7 @@ struct MacWebcamControllerApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Camera Bench", systemImage: "camera.aperture") {
+        MenuBarExtra("Camera Composer", systemImage: "camera.aperture") {
             MenuBarView()
                 .environment(cameraManager)
                 .environment(viewModel)
@@ -150,7 +150,7 @@ struct MacWebcamControllerApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Camera Bench", id: "main") {
+        Window("Camera Composer", id: "main") {
             MainWindowView()
                 .environment(cameraManager)
                 .environment(viewModel)

@@ -2,11 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleName</key>
+	<string>Camera Composer</string>
 	<key>CFBundleDisplayName</key>
-	<string>Camera Bench</string>
+	<string>Camera Composer</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera Bench uses the selected camera to show a local preview.</string>
+	<string>Camera Composer uses the selected camera to show a local preview.</string>
 </dict>
 </plist>

@@ -31,9 +31,9 @@ preferences, private context and maintainer-specific credential tooling outside
 this shared contract. Do not assume direct-to-primary delivery for a shared
 project; follow its actual workflow.
 
-## Camera Bench
+## Camera Composer
 
-Camera Bench is a macOS desktop utility for USB webcam control, with particular
+Camera Composer is a macOS desktop utility for USB webcam control, with particular
 support for Opal C1 manual focus and testing camera reconnects. The fork owns
 its Swift source, public issues and build steps. The MIT-licensed upstream
 provenance is in the README and license.

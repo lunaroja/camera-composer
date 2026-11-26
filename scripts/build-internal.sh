@@ -18,7 +18,7 @@ xcodebuild -project "$root/MacWebcamController.xcodeproj" -scheme MacWebcamContr
     -configuration Release -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$build_dir" CODE_SIGNING_ALLOWED=NO -quiet build
 
-app="$build_dir/Build/Products/Release/MacWebcamController.app"
+app="$build_dir/Build/Products/Release/Camera Composer.app"
 codesign --force --sign "$identity" --options runtime --timestamp=none \
     --entitlements "$root/MacWebcamController/MacWebcamController.entitlements" "$app"
 codesign --verify --strict --verbose=2 "$app"

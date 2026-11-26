@@ -33,7 +33,7 @@ struct MainWindowView: View {
             }
         }
         .frame(minWidth: 700, minHeight: 460)
-        .navigationTitle("Camera Bench")
+        .navigationTitle("Camera Composer")
         .tint(.indigo)
     }
 

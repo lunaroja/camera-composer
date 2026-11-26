@@ -65,7 +65,7 @@
 		B100000017 /* UVCDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UVCDevice.swift; sourceTree = "<group>"; };
 		B100000018 /* UVCDescriptorParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UVCDescriptorParser.swift; sourceTree = "<group>"; };
 		B100000019 /* UVCDeviceDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UVCDeviceDiscovery.swift; sourceTree = "<group>"; };
-		B100000020 /* MacWebcamController.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MacWebcamController.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B100000020 /* Camera Composer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Camera Composer.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		B100000021 /* IOUSBHost.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOUSBHost.framework; path = System/Library/Frameworks/IOUSBHost.framework; sourceTree = SDKROOT; };
 		B100000022 /* SettingsPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPersistence.swift; sourceTree = "<group>"; };
 		B100000023 /* UVCControlProber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UVCControlProber.swift; sourceTree = "<group>"; };
@@ -190,7 +190,7 @@
 		D100000009 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				B100000020 /* MacWebcamController.app */,
+				B100000020 /* Camera Composer.app */,
 				B200000005 /* MacWebcamControllerTests.xctest */,
 			);
 			name = Products;
@@ -224,7 +224,7 @@
 			);
 			name = MacWebcamController;
 			productName = MacWebcamController;
-			productReference = B100000020 /* MacWebcamController.app */;
+			productReference = B100000020 /* Camera Composer.app */;
 			productType = "com.apple.product-type.application";
 		};
 		E200000001 /* MacWebcamControllerTests */ = {
@@ -418,20 +418,21 @@
 				CODE_SIGN_ENTITLEMENTS = MacWebcamController/MacWebcamController.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MacWebcamController/Info.plist;
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Camera Bench";
-				INFOPLIST_KEY_CFBundleName = "Camera Bench";
+				INFOPLIST_KEY_CFBundleDisplayName = "Camera Composer";
+				INFOPLIST_KEY_CFBundleName = "Camera Composer";
 				INFOPLIST_KEY_NSCameraUsageDescription = "MacWebcamController needs camera access to detect connected cameras.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lunaroja.camerabench;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = MacWebcamController;
+				PRODUCT_NAME = "Camera Composer";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
@@ -446,20 +447,21 @@
 				CODE_SIGN_ENTITLEMENTS = MacWebcamController/MacWebcamController.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MacWebcamController/Info.plist;
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Camera Bench";
-				INFOPLIST_KEY_CFBundleName = "Camera Bench";
+				INFOPLIST_KEY_CFBundleDisplayName = "Camera Composer";
+				INFOPLIST_KEY_CFBundleName = "Camera Composer";
 				INFOPLIST_KEY_NSCameraUsageDescription = "MacWebcamController needs camera access to detect connected cameras.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lunaroja.camerabench;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = MacWebcamController;
+				PRODUCT_NAME = "Camera Composer";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
@@ -477,7 +479,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MacWebcamController.app/Contents/MacOS/MacWebcamController";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Camera Composer.app/Contents/MacOS/Camera Composer";
 			};
 			name = Debug;
 		};
@@ -492,7 +494,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MacWebcamController.app/Contents/MacOS/MacWebcamController";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Camera Composer.app/Contents/MacOS/Camera Composer";
 			};
 			name = Release;
 		};
