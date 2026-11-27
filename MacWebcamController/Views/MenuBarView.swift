@@ -23,6 +23,15 @@ struct MenuBarView: View {
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
                     }
+                    .disabled(!viewModel.canSavePreset)
+                    if viewModel.previousSetup != nil {
+                        CompactButton(help: "Restore settings before the last preset or reset") {
+                            viewModel.restorePreviousSetup()
+                        } label: {
+                            Text("Restore Previous")
+                        }
+                        .disabled(!viewModel.canSavePreset)
+                    }
                 }
             }
 
@@ -96,9 +105,11 @@ struct MenuBarView: View {
                                 state: state,
                                 onValueChanged: { value in viewModel.setValue(value, for: control) },
                                 isSliderDisabled: isAutoEnabled(for: control)
+                                    || (control == .whiteBalanceTemperature && !state.isCurrentValueKnown)
                             ) {
                                 autoToggle(for: control)
                             }
+                            .disabled(viewModel.isApplyingAdjustments)
                         }
                     }
                 }
@@ -108,6 +119,10 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 8)
+            }
+
+            if let message = viewModel.adjustmentMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary)
             }
 
             if let error = viewModel.errorMessage {

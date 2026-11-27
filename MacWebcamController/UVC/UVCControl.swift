@@ -83,6 +83,21 @@ enum UVCControl: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    func valueLabel(_ value: Int) -> String {
+        switch self {
+        case .powerlineFrequency:
+            switch value {
+            case 0: "Disabled"
+            case 1: "50 Hz"
+            case 2: "60 Hz"
+            case 3: "Auto"
+            default: String(value)
+            }
+        case .whiteBalanceTemperature: "\(value) K"
+        default: String(value)
+        }
+    }
+
     /// Whether this manual control is managed by one of the active automatic modes.
     func isManagedAutomatically(
         autoExposure: Bool,

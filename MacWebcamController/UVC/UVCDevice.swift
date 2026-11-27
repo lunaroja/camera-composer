@@ -228,6 +228,13 @@ final class UVCDevice: @unchecked Sendable {
         }
     }
 
+    /// SET_CUR acknowledgements can disagree with the result on some cameras.
+    func applyValue(_ target: Int, for control: UVCControl) -> (value: Int?, confirmed: Bool) {
+        try? setValue(target, for: control)
+        let value = try? getValue(for: control)
+        return (value, value == target)
+    }
+
     func getRange(for control: UVCControl) throws -> UVCControlRange {
         let minimum      = try getValue(for: control, request: .getMinimum)
         let maximum      = try getValue(for: control, request: .getMaximum)
@@ -245,18 +252,27 @@ final class UVCDevice: @unchecked Sendable {
     // MARK: - Auto Exposure Mode (CT selector 0x02)
     // UVC values: 1 = Manual, 2 = Auto, 4 = Shutter Priority, 8 = Aperture Priority
 
-    func getAutoExposureMode() throws -> Int {
+    func getAutoExposureMode(request: UVCRequest = .getCurrent) throws -> Int {
         let wValue = UInt16(0x02) << 8  // CT_AE_MODE_CONTROL selector
         let wIndex = (UInt16(cameraTerminalID) << 8) | UInt16(vcInterfaceNumber)
         let data = NSMutableData(length: 1) ?? NSMutableData()
         do {
-            try sendRaw(bmRequestType: UVCRequest.getCurrent.bmRequestType,
-                        bRequest: UVCRequest.getCurrent.rawValue,
+            try sendRaw(bmRequestType: request.bmRequestType,
+                        bRequest: request.rawValue,
                         wValue: wValue, wIndex: wIndex, data: data)
         } catch {
-            throw UVCDeviceError.rawRequestFailed("GET_CUR Auto Exposure Mode", error)
+            throw UVCDeviceError.rawRequestFailed("\(request) Auto Exposure Mode", error)
         }
-        return Int((data.bytes.bindMemory(to: UInt8.self, capacity: 1).pointee))
+        let value = Int(data.bytes.bindMemory(to: UInt8.self, capacity: 1).pointee)
+        guard request == .getCurrent else { return value }
+        return Self.normalizeExposureMode(value, vendorID: vendorID, productID: productID)
+    }
+
+    static func normalizeExposureMode(_ value: Int, vendorID: UInt16, productID: UInt16) -> Int {
+        // This Opal C1 replies 0 / 1 after SET_CUR manual / auto (1 / 2).
+        // Its default and GET_RES still use standard UVC values.
+        guard vendorID == 0x03e7, productID == 0xf63d, value == 0 || value == 1 else { return value }
+        return value + 1
     }
 
     func setAutoExposureMode(_ mode: Int) throws {

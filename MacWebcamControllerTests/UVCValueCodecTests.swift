@@ -24,4 +24,11 @@ final class UVCValueCodecTests: XCTestCase {
         XCTAssertEqual(UVCValueCodec.decode(Data([1, 2, 3]), signed: false), 0)
         XCTAssertEqual(UVCValueCodec.encode(42, length: 3), Data(repeating: 0, count: 3))
     }
+    func testOpalC1NormalizesExposureReadbackAfterWrites() {
+        let exposureMode = UVCDevice.normalizeExposureMode
+        XCTAssertEqual(exposureMode(0, 0x03e7, 0xf63d), 1)
+        XCTAssertEqual(exposureMode(1, 0x03e7, 0xf63d), 2)
+        XCTAssertEqual(exposureMode(2, 0x03e7, 0xf63d), 2)
+        XCTAssertEqual(exposureMode(1, 0x03e7, 0xf63e), 1)
+    }
 }

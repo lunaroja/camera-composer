@@ -141,7 +141,7 @@ struct MainWindowView: View {
 
     private var controlRail: some View {
         VStack(spacing: 0) {
-            if viewModel.hasSupportedControls {
+            if viewModel.hasSupportedControls && !viewModel.isLoading {
                 PresetShelf()
                     .id(viewModel.selectedCameraID)
                 Divider()
@@ -149,7 +149,7 @@ struct MainWindowView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    if viewModel.hasSupportedControls {
+                    if viewModel.hasSupportedControls && !viewModel.isLoading {
                         FocusSection()
                         ExposureSection()
                         WhiteBalanceSection()
@@ -168,18 +168,10 @@ struct MainWindowView: View {
                     }
                 }
                 .padding(10)
+                .disabled(viewModel.isApplyingAdjustments)
             }
             .scrollContentBackground(.hidden)
 
-            if viewModel.hasSupportedControls {
-                Divider()
-                Button("Reset Controls") { viewModel.resetToDefaults() }
-                    .controlSize(.small)
-                    .keyboardShortcut("r", modifiers: .command)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-            }
         }
         .background(.background.secondary)
     }
@@ -350,12 +342,18 @@ private struct WhiteBalanceSection: View {
                     ))
                 }
 
-                if hasWB, let state = viewModel.controls[.whiteBalanceTemperature] {
+                if hasWB, let state = viewModel.controls[.whiteBalanceTemperature],
+                   state.isCurrentValueKnown || viewModel.whiteBalanceAutoEnabled {
                     ControlSliderView(control: .whiteBalanceTemperature, state: state) { value in
                         viewModel.setValue(value, for: .whiteBalanceTemperature)
                     }
                     .disabled(viewModel.whiteBalanceAutoEnabled)
                     .opacity(viewModel.whiteBalanceAutoEnabled ? 0.4 : 1.0)
+                } else {
+                    Text(hasAuto ? "Manual temperature unavailable. Use Auto White Balance."
+                         : "Manual temperature unavailable.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -397,33 +395,29 @@ private struct FocusSection: View {
 private struct AntiFlickerSection: View {
     @Environment(CameraViewModel.self) private var viewModel
 
-    private let options: [(label: String, value: Int)] = [
-        ("Disabled", 0), ("50 Hz", 1), ("60 Hz", 2)
-    ]
-
     var body: some View {
         if let state = viewModel.controls[.powerlineFrequency], state.isSupported {
+            let options = (0...3).filter { ($0 >= state.minimum && $0 <= state.maximum)
+                && state.supportedValue(near: $0) == $0 }
             CollapsibleSection(title: "Anti-Flicker", symbol: "waveform.path") {
-                HStack(spacing: 6) {
-                    ForEach(options, id: \.value) { option in
-                        Button(option.label) {
-                            viewModel.setValue(option.value, for: .powerlineFrequency)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .foregroundStyle(state.currentValue == option.value ? Color.white : Color.primary)
-                        .background(
-                            state.currentValue == option.value ? Color.accentColor : Color.secondary.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
+                Picker("Anti-Flicker", selection: Binding(
+                    get: { state.isCurrentValueKnown ? state.currentValue : -1 },
+                    set: { viewModel.setValue($0, for: .powerlineFrequency) }
+                )) {
+                    ForEach(options, id: \.self) { option in
+                        Text(UVCControl.powerlineFrequency.valueLabel(option)).tag(option)
                     }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+
+                if let error = state.error {
+                    Text(error).font(.caption2).foregroundStyle(.red)
                 }
             }
         }
     }
 }
-
 
 // MARK: - Presets
 
@@ -431,6 +425,7 @@ private struct PresetShelf: View {
     @Environment(CameraViewModel.self) private var viewModel
     @State private var newPresetName = ""
     @State private var showingNameField = false
+    @State private var selectedPreset: UUID?
     @FocusState private var nameFocused: Bool
 
     var body: some View {
@@ -438,21 +433,6 @@ private struct PresetShelf: View {
             HStack {
                 Text("Presets").font(.subheadline.weight(.semibold))
                 Spacer()
-                if !viewModel.presets.isEmpty {
-                    Menu {
-                        ForEach(viewModel.presets) { preset in
-                            Menu(preset.name) {
-                                Button("Update from current controls") { viewModel.updatePreset(preset) }
-                                Button("Delete", role: .destructive) { viewModel.deletePreset(preset) }
-                            }
-                        }
-                    } label: {
-                        Label("Manage Presets", systemImage: "ellipsis")
-                            .labelStyle(.iconOnly)
-                    }
-                    .help("Update or delete saved presets")
-                    .menuIndicator(.hidden)
-                }
                 Button {
                     showingNameField.toggle()
                     newPresetName = ""
@@ -462,6 +442,7 @@ private struct PresetShelf: View {
                         .labelStyle(.iconOnly)
                 }
                 .help("Save current camera settings as a preset")
+                .disabled(!viewModel.canSavePreset)
             }
 
             if showingNameField {
@@ -471,38 +452,97 @@ private struct PresetShelf: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(savePreset)
                     Button("Save", action: savePreset)
-                        .disabled(trimmedName.isEmpty)
+                        .disabled(trimmedName.isEmpty || !viewModel.canSavePreset)
                     Button("Cancel") { showingNameField = false }
                 }
             }
 
-            if viewModel.presets.isEmpty {
-                if !showingNameField {
-                    Text("No saved presets")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
+            if !viewModel.presets.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(viewModel.presets) { preset in
-                            Button {
-                                viewModel.applyPreset(preset)
-                            } label: {
-                                Label(preset.name, systemImage: "slider.horizontal.3")
-                                    .lineLimit(1)
-                                    .frame(maxWidth: 150)
-                            }
-                            .help("Apply \(preset.name)")
-                            .accessibilityLabel("Apply \(preset.name)")
+                            Button(preset.name) { selectedPreset = preset.id }
+                                .help("Review and apply \(preset.name)")
+                                .popover(isPresented: Binding(
+                                    get: { selectedPreset == preset.id },
+                                    set: { if !$0 { selectedPreset = nil } }
+                                )) {
+                                    presetActions(preset)
+                                }
                         }
                     }
                 }
                 .scrollIndicators(.visible)
+                .disabled(viewModel.isApplyingAdjustments)
+            }
+
+            HStack {
+                Button {
+                    viewModel.resetToDefaults()
+                } label: {
+                    Label("Reset Controls", systemImage: "arrow.counterclockwise")
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .help("Restore camera defaults for adjustable controls and keep current auto modes")
+                .disabled(!viewModel.canSavePreset)
+                Spacer()
+                if viewModel.previousSetup != nil {
+                    Button("Restore Previous") { viewModel.restorePreviousSetup() }
+                        .help("Restore the settings before the last preset or reset")
+                        .disabled(!viewModel.canSavePreset)
+                }
+            }
+
+            if viewModel.isApplyingAdjustments {
+                ProgressView().controlSize(.mini)
+                    .accessibilityLabel("Applying camera settings")
+            } else if let message = viewModel.adjustmentMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("adjustmentFeedback")
             }
         }
         .controlSize(.small)
         .padding(10)
+    }
+
+    private func presetActions(_ preset: CameraPreset) -> some View {
+        let details = viewModel.presetDetails(preset)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(preset.name).font(.headline)
+            if details.isEmpty {
+                Text("No adjustable settings are available.").foregroundStyle(.secondary)
+            } else {
+                ForEach(details, id: \.self) { detail in
+                    Text(detail).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Button("Apply") {
+                    selectedPreset = nil
+                    viewModel.applyPreset(preset)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(details.isEmpty || !viewModel.canSavePreset)
+                Button("Update from Current") {
+                    selectedPreset = nil
+                    viewModel.updatePreset(preset)
+                }
+                .disabled(!viewModel.canSavePreset)
+                Menu {
+                    Button("Delete Preset", role: .destructive) {
+                        selectedPreset = nil
+                        viewModel.deletePreset(preset)
+                    }
+                } label: {
+                    Label("Preset Options", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                }
+                .menuIndicator(.hidden)
+            }
+        }
+        .padding(14)
     }
 
     private var trimmedName: String {
@@ -510,7 +550,7 @@ private struct PresetShelf: View {
     }
 
     private func savePreset() {
-        guard !trimmedName.isEmpty else { return }
+        guard !trimmedName.isEmpty, viewModel.canSavePreset else { return }
         viewModel.savePreset(name: trimmedName)
         newPresetName = ""
         showingNameField = false

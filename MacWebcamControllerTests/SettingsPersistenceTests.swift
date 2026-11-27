@@ -121,6 +121,50 @@ final class SettingsPersistenceTests: XCTestCase {
         XCTAssertNil(loaded.focusAutoEnabled)
     }
 
+    func testLightingPresetsUseDeviceRangesAndSkipUnsupportedControls() throws {
+        let wb = ControlState(minimum: 3005, maximum: 5650, resolution: 10, isSupported: true)
+        let brightness = ControlState(minimum: -64, maximum: 64, resolution: 8,
+                                      defaultValue: 0, hasDefault: true, isSupported: true)
+        let controls: [UVCControl: ControlState] = [.whiteBalanceTemperature: wb, .brightness: brightness]
+
+        let warm = try XCTUnwrap(LightingPreset.warmIndoor.makePreset(controls: controls, hasAutoWhiteBalance: true))
+        XCTAssertEqual(warm.values, ["whiteBalanceTemperature": 3205])
+        XCTAssertEqual(warm.whiteBalanceAutoEnabled, false)
+        XCTAssertNil(warm.focusAutoEnabled)
+        let backlit = try XCTUnwrap(LightingPreset.backlit.makePreset(controls: controls, hasAutoWhiteBalance: true))
+        XCTAssertEqual(backlit.values, ["brightness": 16])
+        XCTAssertNil(backlit.whiteBalanceAutoEnabled)
+        XCTAssertNil(LightingPreset.daylight.makePreset(controls: [:], hasAutoWhiteBalance: true))
+    }
+
+    func testLightingPresetsPreserveLegacyPresetsAndStayDeleted() {
+        let existing = CameraPreset(name: "Desk", values: ["brightness": 24])
+        let starter = CameraPreset(name: "Daylight", values: ["whiteBalanceTemperature": 5600], starter: .daylight)
+        persistence.savePresets([existing], cameraID: "camera-a")
+
+        XCTAssertEqual(persistence.addLightingPresets([starter], cameraID: "camera-a").map(\.id),
+                       [starter.id, existing.id])
+        persistence.savePresets([], cameraID: "camera-a")
+        XCTAssertTrue(persistence.addLightingPresets([starter], cameraID: "camera-a").isEmpty)
+        XCTAssertEqual(persistence.addLightingPresets([starter], cameraID: "camera-b").map(\.id), [starter.id])
+
+        persistence.migrateCameraData(from: "camera-a", to: "new-port")
+        XCTAssertTrue(persistence.addLightingPresets([starter], cameraID: "new-port").isEmpty)
+    }
+
+    func testPreviousSetupPreservesExactModeAndStaysWithCamera() {
+        let previous = CameraPreset(name: "Previous setup", values: ["focusAbsolute": 141], exposureMode: 2)
+        persistence.savePreviousSetup(previous, cameraID: "camera-a")
+        XCTAssertNil(persistence.loadPreviousSetup(cameraID: "camera-b"))
+
+        persistence.migrateCameraData(from: "camera-a", to: "new-port")
+        XCTAssertEqual(persistence.loadPreviousSetup(cameraID: "new-port")?.values, previous.values)
+        XCTAssertEqual(persistence.loadPreviousSetup(cameraID: "new-port")?.exposureMode, 2)
+        persistence.savePreviousSetup(nil, cameraID: "new-port")
+        XCTAssertNil(persistence.loadPreviousSetup(cameraID: "new-port"))
+        XCTAssertEqual(persistence.loadPreviousSetup(cameraID: "camera-a")?.id, previous.id)
+    }
+
     func testAutomaticModesIdentifyOnlyTheirManualControls() {
         XCTAssertTrue(UVCControl.exposureAbsolute.isManagedAutomatically(
             autoExposure: true, autoWhiteBalance: false, autoFocus: false

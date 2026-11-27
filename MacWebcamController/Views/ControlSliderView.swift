@@ -35,7 +35,7 @@ struct ControlSliderView<Accessory: View>: View {
                 Text(control.displayName)
                     .font(.subheadline)
                 Spacer()
-                Text("\(Int(localValue.rounded()))")
+                Text(state.isCurrentValueKnown ? control.valueLabel(Int(localValue.rounded())) : "—")
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 40, alignment: .trailing)
@@ -80,6 +80,17 @@ struct ControlSliderView<Accessory: View>: View {
                 .disabled(isSliderDisabled)
                 .opacity(isSliderDisabled ? 0.4 : 1.0)
 
+                if state.hasDefault {
+                    Button(action: resetToDefault) {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Reset \(control.displayName)")
+                    .help("Reset \(control.displayName) to the camera default")
+                    .disabled(isSliderDisabled)
+                }
+
                 accessory
             }
 
@@ -93,6 +104,7 @@ struct ControlSliderView<Accessory: View>: View {
         .onAppear {
             localValue = Double(state.currentValue)
         }
+        .onDisappear { debounceTask?.cancel() }
         .onChange(of: state.currentValue) { _, newValue in
             // Sync from ViewModel only when not dragging (preset applied, initial load, etc.)
             guard !isDragging else { return }
@@ -103,18 +115,14 @@ struct ControlSliderView<Accessory: View>: View {
     /// Snaps a slider value to the device's resolution grid, which starts at
     /// the control's minimum rather than at zero, and keeps it in range.
     private func snapToValidValue(_ value: Double) -> Int {
-        let resolution = max(1, state.resolution)
-        let offset = value - Double(state.minimum)
-        let steps = (offset / Double(resolution)).rounded()
-        let snapped = state.minimum + Int(steps) * resolution
-        return max(state.minimum, min(state.maximum, snapped))
+        state.supportedValue(near: Int(value.rounded()))
     }
 
     private func resetToDefault() {
-        guard isEnabled && !isSliderDisabled else { return }
+        guard isEnabled, !isSliderDisabled, state.hasDefault else { return }
 
         debounceTask?.cancel()
-        let defaultValue = snapToValidValue(Double(state.defaultValue))
+        let defaultValue = state.defaultValue
         localValue = Double(defaultValue)
         onValueChanged(defaultValue)
     }

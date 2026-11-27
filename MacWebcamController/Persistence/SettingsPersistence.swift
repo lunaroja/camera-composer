@@ -2,24 +2,67 @@ import Foundation
 
 // MARK: - Camera Preset
 
-struct CameraPreset: Codable, Identifiable {
+struct CameraPreset: Codable, Identifiable, Sendable {
     var id: UUID
     var name: String
     var values: [String: Int]  // UVCControl.rawValue → Int
     var autoExposureEnabled: Bool?
     var whiteBalanceAutoEnabled: Bool?
     var focusAutoEnabled: Bool?
+    var exposureMode: Int?
+    var starter: LightingPreset?
 
     init(name: String, values: [String: Int],
          autoExposureEnabled: Bool? = nil,
          whiteBalanceAutoEnabled: Bool? = nil,
-         focusAutoEnabled: Bool? = nil) {
+         focusAutoEnabled: Bool? = nil,
+         exposureMode: Int? = nil, starter: LightingPreset? = nil) {
         self.id = UUID()
         self.name = name
         self.values = values
         self.autoExposureEnabled = autoExposureEnabled
         self.whiteBalanceAutoEnabled = whiteBalanceAutoEnabled
         self.focusAutoEnabled = focusAutoEnabled
+        self.exposureMode = exposureMode
+        self.starter = starter
+    }
+
+    var hasAdjustments: Bool {
+        !values.isEmpty || autoExposureEnabled != nil || exposureMode != nil
+            || whiteBalanceAutoEnabled != nil || focusAutoEnabled != nil
+    }
+}
+
+// MARK: - Lighting Presets
+
+enum LightingPreset: String, Codable, CaseIterable, Sendable {
+    case daylight = "Daylight"
+    case warmIndoor = "Warm Indoor"
+    case backlit = "Backlit"
+
+    var editableControls: Set<UVCControl> {
+        switch self {
+        case .daylight, .warmIndoor: [.whiteBalanceTemperature]
+        case .backlit: [.brightness]
+        }
+    }
+
+    func makePreset(controls: [UVCControl: ControlState], hasAutoWhiteBalance: Bool) -> CameraPreset? {
+        let control: UVCControl = self == .backlit ? .brightness : .whiteBalanceTemperature
+        guard let state = controls[control], state.isSupported, self != .backlit || state.hasDefault else { return nil }
+        let target: Int
+        switch self {
+        case .daylight: target = 5600
+        case .warmIndoor: target = 3200
+        case .backlit: target = state.defaultValue + max(state.resolution, (state.maximum - state.minimum) / 8)
+        }
+        let value = state.supportedValue(near: target)
+        guard self != .backlit || value > state.defaultValue else { return nil }
+        return CameraPreset(
+            name: rawValue, values: [control.rawValue: value],
+            whiteBalanceAutoEnabled: control == .whiteBalanceTemperature && hasAutoWhiteBalance ? false : nil,
+            starter: self
+        )
     }
 }
 
@@ -137,15 +180,43 @@ struct SettingsPersistence {
             saveFocusAuto(focusAuto, cameraID: newCameraID)
         }
 
-        let oldPresets = loadPresets(cameraID: oldCameraID)
-        if !oldPresets.isEmpty, loadPresets(cameraID: newCameraID).isEmpty {
-            savePresets(oldPresets, cameraID: newCameraID)
+        if defaults.object(forKey: presetsKey(for: newCameraID)) == nil,
+           let data = defaults.data(forKey: presetsKey(for: oldCameraID)) {
+            defaults.set(data, forKey: presetsKey(for: newCameraID))
+        }
+        if defaults.bool(forKey: startersKey(for: oldCameraID)) {
+            defaults.set(true, forKey: startersKey(for: newCameraID))
+        }
+        if loadPreviousSetup(cameraID: newCameraID) == nil,
+           let previous = loadPreviousSetup(cameraID: oldCameraID) {
+            savePreviousSetup(previous, cameraID: newCameraID)
         }
     }
 
     // MARK: - Named Presets
 
     private func presetsKey(for cameraID: String) -> String { "presets.\(cameraID)" }
+
+    private func startersKey(for cameraID: String) -> String { "lightingPresetsSeeded.\(cameraID)" }
+
+    func addLightingPresets(_ starters: [CameraPreset], cameraID: String) -> [CameraPreset] {
+        let existing = loadPresets(cameraID: cameraID)
+        guard !starters.isEmpty, !defaults.bool(forKey: startersKey(for: cameraID)) else { return existing }
+        let combined = starters + existing
+        savePresets(combined, cameraID: cameraID)
+        defaults.set(true, forKey: startersKey(for: cameraID))
+        return combined
+    }
+
+    func loadPreviousSetup(cameraID: String) -> CameraPreset? {
+        guard let data = defaults.data(forKey: "previousSetup.\(cameraID)") else { return nil }
+        return try? JSONDecoder().decode(CameraPreset.self, from: data)
+    }
+
+    func savePreviousSetup(_ previous: CameraPreset?, cameraID: String) {
+        let data = previous.flatMap { try? JSONEncoder().encode($0) }
+        defaults.set(data, forKey: "previousSetup.\(cameraID)")
+    }
 
     func loadPresets(cameraID: String) -> [CameraPreset] {
         guard let data = defaults.data(forKey: presetsKey(for: cameraID)),

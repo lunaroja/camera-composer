@@ -1,6 +1,14 @@
 # Camera Composer
 
-Camera Composer is an open-source macOS camera app. Its goal is to bring Opal Composer-style controls and video features to cameras that macOS supports. Hardware adjustments depend on the controls each camera exposes. The main window puts a widescreen local preview beside a right-hand inspector, with one-click presets above manual focus, exposure, white balance, and image controls. The top bar keeps camera selection, pause, and the 2× focus check visible. The menu bar gives you access to controls during a call. The project started as a fork of [CaskLabs/MacWebcamController](https://github.com/CaskLabs/MacWebcamController) and retains the upstream MIT license, attribution, and commit history.
+Camera Composer is an open-source macOS camera app. Its goal is to bring Opal Composer-style controls and video features to cameras that macOS supports. Hardware adjustments depend on the controls each camera exposes. The main window puts a widescreen local preview beside a right-hand inspector, with presets above manual focus, exposure, white balance, and image controls. The top bar keeps camera selection, pause, and the 2× focus check visible. The menu bar gives you access to controls during a call. The project started as a fork of [CaskLabs/MacWebcamController](https://github.com/CaskLabs/MacWebcamController) and retains the upstream MIT license, attribution, and commit history.
+
+## Adjust for your lighting
+
+Select a preset to see the values it will apply to the selected camera. **Daylight** and **Warm Indoor** set a starting white-balance temperature. **Backlit** raises brightness above the camera default. Available presets depend on the camera's controls and ranges. Use **Update from Current** to tune a starter preset or **+** to save your current hardware settings under a new name.
+
+Use the reset button beside a slider to return that setting to the camera default. **Reset Controls** restores the available defaults while keeping the current auto modes. **Restore Previous** recovers the settings changed by your last preset or full reset, even after reopening the app. Presets and recovery are saved per camera.
+
+When the camera exposes auto white balance, use **Auto White Balance** if manual temperature is unavailable or the camera cannot confirm a manual setting. **Anti-Flicker** lists the power-line settings within the camera's reported range, including Auto where available.
 
 ## Use it with an Opal C1
 

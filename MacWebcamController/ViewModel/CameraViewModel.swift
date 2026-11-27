@@ -40,6 +40,7 @@ final class CameraViewModel {
 
     var hasSupportedControls: Bool {
         controls.values.contains { $0.isSupported }
+            || autoExposureSupported || whiteBalanceAutoSupported || focusAutoSupported
     }
 
     // Auto-mode state
@@ -51,7 +52,17 @@ final class CameraViewModel {
     var focusAutoSupported: Bool = false
 
     // Presets
-    var presets: [CameraPreset] = []
+    private(set) var presets: [CameraPreset] = []
+    private(set) var previousSetup: CameraPreset?
+    private(set) var adjustmentMessage: String?
+    private(set) var isApplyingAdjustments = false
+    private var controlRequests: [UVCControl: UUID] = [:]
+    private var exposureMode: Int?
+    private var exposureModes: [Int] = []
+
+    var canSavePreset: Bool {
+        hasSupportedControls && !isLoading && !isApplyingAdjustments && controlRequests.isEmpty
+    }
 
     private let ioQueue = DispatchQueue(label: "com.macwebcamcontroller.uvc", qos: .userInitiated)
 
@@ -119,8 +130,15 @@ final class CameraViewModel {
         whiteBalanceAutoSupported = false
         focusAutoEnabled = false
         focusAutoSupported = false
+        exposureMode = nil
+        exposureModes = []
+        isApplyingAdjustments = false
+        adjustmentMessage = nil
+        controlRequests.removeAll()
 
-        presets = SettingsPersistence().loadPresets(cameraID: camera?.id ?? "")
+        let persistence = SettingsPersistence()
+        presets = camera.map { persistence.loadPresets(cameraID: $0.id) } ?? []
+        previousSetup = camera.flatMap { persistence.loadPreviousSetup(cameraID: $0.id) }
 
         guard let camera else { return }
         let generation = selectionGeneration
@@ -174,39 +192,39 @@ final class CameraViewModel {
                 continue
             }
 
-            // Try to get minimum first — if this fails the control is truly unsupported.
-            let minimum: Int
-            do {
-                minimum = try device.getValue(for: control, request: .getMinimum)
-            } catch {
+            // Probe both ends before exposing a slider or discrete setting.
+            guard let minimum = try? device.getValue(for: control, request: .getMinimum),
+                  let maximum = try? device.getValue(for: control, request: .getMaximum),
+                  maximum > minimum else {
                 state.isSupported = false
-                print("[UVC] \(control.displayName) not supported (GET_MIN failed): \(error)")
+                updated[control] = state
+                continue
+            }
+            if let info = try? device.getInfo(for: control),
+               !info.contains(.supportsSet) || !info.contains(.supportsGet) {
+                state.isSupported = false
                 updated[control] = state
                 continue
             }
 
-            // GET_MAX, GET_RES, GET_DEF — use fallbacks if individual requests fail.
-            let maximum      = (try? device.getValue(for: control, request: .getMaximum)) ?? minimum + 100
-            let resolution   = (try? device.getValue(for: control, request: .getResolution)) ?? 1
-            let defaultValue = (try? device.getValue(for: control, request: .getDefault)) ?? ((minimum + maximum) / 2)
-            let current      = (try? device.getValue(for: control)) ?? defaultValue
-
-            // Degenerate range means the camera responded but doesn't actually
-            // support adjusting this control (e.g. Sony ZV-E10 returns 6/6).
-            if maximum <= minimum {
-                state.isSupported = false
-                print("[UVC] \(control.displayName) degenerate range [\(minimum)…\(maximum)], marking unsupported")
-                updated[control] = state
-                continue
+            state.minimum = minimum
+            state.maximum = maximum
+            state.resolution = max(1, (try? device.getValue(for: control, request: .getResolution)) ?? 1)
+            if let reportedDefault = try? device.getValue(for: control, request: .getDefault),
+               (minimum...maximum).contains(reportedDefault) {
+                state.defaultValue = reportedDefault
+                state.hasDefault = true
+            } else {
+                state.defaultValue = minimum
+            }
+            if let current = try? device.getValue(for: control) {
+                state.currentValue = current
+                state.isCurrentValueKnown = true
+            } else {
+                state.currentValue = state.defaultValue
             }
 
-            state.minimum      = minimum
-            state.maximum      = maximum
-            state.resolution   = max(1, resolution)
-            state.defaultValue = defaultValue
-            state.currentValue = current
-
-            print("[UVC] \(control.displayName): min=\(minimum) max=\(maximum) cur=\(current)")
+            print("[UVC] \(control.displayName): min=\(minimum) max=\(maximum) cur=\(state.isCurrentValueKnown ? String(state.currentValue) : "unavailable")")
             updated[control] = state
         }
 
@@ -216,44 +234,61 @@ final class CameraViewModel {
         let savedFocusAuto = persistence.loadFocusAuto(cameraID: cameraID)
 
         // Restore auto modes first so the device accepts saved manual values.
-        let aeSupported = device.isAutoExposureSupported
         let savedExposureMode = persistence.loadExposureMode(cameraID: cameraID)
         var exposureMode: Int?
-        if aeSupported {
+        var exposureModes: [Int] = []
+        if device.isAutoExposureSupported {
             exposureMode = try? device.getAutoExposureMode()
-            if let savedExposureMode, exposureMode != savedExposureMode {
+            let formatModes = [1, 2, 8, 4]
+            if let mask = try? device.getAutoExposureMode(request: .getResolution), (1...15).contains(mask) {
+                exposureModes = formatModes.filter { mask & $0 != 0 }
+            } else {
+                exposureModes = [1, 8]
+            }
+            if let info = try? device.getAutoExposureMode(request: .getInfo),
+               !UVCInfoCapabilities(rawValue: UInt8(info)).contains(.supportsSet) {
+                exposureModes = []
+            }
+            if let savedExposureMode, exposureModes.contains(savedExposureMode), exposureMode != savedExposureMode {
                 try? device.setAutoExposureMode(savedExposureMode)
                 exposureMode = try? device.getAutoExposureMode()
             }
         }
-        let aeEnabled = exposureMode.map { $0 != 1 } ?? false
+        let aeSupported = exposureMode != nil && exposureModes.contains(1) && exposureModes.contains { $0 != 1 }
+        let aeEnabled = exposureMode.map { $0 != 1 } ?? device.isAutoExposureSupported
 
-        let wbAutoSupported = device.isWhiteBalanceAutoSupported
         let savedWhiteBalance = persistence.loadWhiteBalanceAuto(cameraID: cameraID)
         var whiteBalanceAuto: Bool?
-        if wbAutoSupported {
+        if device.isWhiteBalanceAutoSupported {
             whiteBalanceAuto = try? device.getWhiteBalanceAuto()
             if let savedWhiteBalance, whiteBalanceAuto != savedWhiteBalance {
                 try? device.setWhiteBalanceAuto(savedWhiteBalance)
                 whiteBalanceAuto = try? device.getWhiteBalanceAuto()
             }
         }
+        let wbAutoSupported = whiteBalanceAuto != nil
         let wbAutoEnabled = whiteBalanceAuto ?? false
+
+        if !wbAutoEnabled, updated[.whiteBalanceTemperature]?.isSupported == true {
+            let temperature = try? device.getValue(for: .whiteBalanceTemperature)
+            updated[.whiteBalanceTemperature]?.isCurrentValueKnown = temperature != nil
+            if let temperature { updated[.whiteBalanceTemperature]?.currentValue = temperature }
+        }
 
         for (control, savedValue) in saved where control != .focusAbsolute {
             guard !control.isManagedAutomatically(autoExposure: aeEnabled,
                                                      autoWhiteBalance: wbAutoEnabled,
                                                      autoFocus: false) else { continue }
             if var state = updated[control], state.isSupported {
-                let clamped = max(state.minimum, min(state.maximum, savedValue))
-                if clamped != state.currentValue {
-                    do {
-                        try device.setValue(clamped, for: control)
-                        state.currentValue = clamped
-                        updated[control] = state
-                    } catch {
-                        print("[UVC] Could not restore \(control.displayName): \(error)")
+                let target = min(state.maximum, max(state.minimum, savedValue))
+                if !state.isCurrentValueKnown || target != state.currentValue {
+                    let result = device.applyValue(target, for: control)
+                    if let actual = result.value {
+                        state.currentValue = actual
+                        state.isCurrentValueKnown = true
                     }
+                    if !result.confirmed { state.error = "Could not restore the saved value." }
+                    updated[control] = state
                 }
             }
         }
@@ -277,6 +312,8 @@ final class CameraViewModel {
         if let savedFocus = saved[.focusAbsolute],
            focusAutoValue == false || !focusAutoSupported {
             if var state = updated[.focusAbsolute], state.isSupported {
+                // Preserve legacy raw focus values, including devices that accept a
+                // finer step in practice than they advertise.
                 let target = min(state.maximum, max(state.minimum, savedFocus))
                 // Re-read after restoring the mode; some cameras change position when
                 // auto is disabled. Confirm the value even if it already seems correct.
@@ -285,6 +322,7 @@ final class CameraViewModel {
                         try device.setValue(target, for: .focusAbsolute)
                     }
                     state.currentValue = try device.getValue(for: .focusAbsolute)
+                    state.isCurrentValueKnown = true
                     updated[.focusAbsolute] = state
                     focusRestoreFailed = focusRestoreFailed || state.currentValue != target
                 } catch {
@@ -298,13 +336,18 @@ final class CameraViewModel {
         let restoreFailed = focusRestoreFailed
 
         let finalControls = updated
+        let finalExposureMode = exposureMode
+        let finalExposureModes = exposureModes
         let anySupported = finalControls.values.contains { $0.isSupported }
+            || aeSupported || wbAutoSupported || focusAutoSupported
         Task { @MainActor [weak self] in
             guard let self, self.selectionGeneration == generation else { return }
             self.focusRestoreFailed = restoreFailed
             self.controls = finalControls
             self.autoExposureSupported = aeSupported
             self.autoExposureEnabled = aeEnabled
+            self.exposureMode = finalExposureMode
+            self.exposureModes = finalExposureModes
             self.whiteBalanceAutoSupported = wbAutoSupported
             self.whiteBalanceAutoEnabled = wbAutoEnabled
             self.focusAutoSupported = focusAutoSupported
@@ -323,6 +366,10 @@ final class CameraViewModel {
                     )
                 }
             } else {
+                let starters = LightingPreset.allCases.compactMap {
+                    $0.makePreset(controls: finalControls, hasAutoWhiteBalance: wbAutoSupported)
+                }
+                self.presets = SettingsPersistence().addLightingPresets(starters, cameraID: cameraID)
                 self.isLoading = false
                 self.settlePreview(for: generation)
             }
@@ -332,292 +379,442 @@ final class CameraViewModel {
     // MARK: - Setting Values
 
     func setValue(_ value: Int, for control: UVCControl) {
-        guard let camera = selectedCamera, let device = camera.uvcDevice else { return }
+        guard !isLoading, !isApplyingAdjustments,
+              let camera = selectedCamera, let device = camera.uvcDevice,
+              let state = controls[control], state.isSupported,
+              (state.minimum...state.maximum).contains(value),
+              !isManagedAutomatically(control) else { return }
 
-        // Optimistic UI update
-        controls[control]?.currentValue = value
-
-        // Capture Sendable values before crossing actor boundary
+        let request = UUID()
+        let generation = selectionGeneration
         let cameraID = camera.id
+        controlRequests[control] = request
+        controls[control]?.currentValue = value
         ioQueue.async { [weak self] in
-            do {
-                try device.setValue(value, for: control)
-                print("[UVC] SET_CUR \(control.displayName) = \(value) OK")
-                let actual = control == .focusAbsolute ? try device.getValue(for: control) : value
+            let result = device.applyValue(value, for: control)
+            if result.confirmed {
                 let persistence = SettingsPersistence()
-                if actual == value {
-                    persistence.save(value: actual, for: control, cameraID: cameraID)
-                    if control == .focusAbsolute, (try? device.getFocusAuto()) == false {
-                        persistence.saveFocusAuto(false, cameraID: cameraID)
-                    }
-                }
-                Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.uvcDevice === device,
-                          self.controls[control]?.currentValue == value else { return }
-                    self.controls[control]?.currentValue = actual
-                    self.controls[control]?.error = actual == value ? nil : "The camera reported a different value."
-                    if control == .focusAbsolute { self.focusRestoreFailed = actual != value }
-                }
-            } catch {
-                print("[UVC] SET_CUR \(control.displayName) = \(value) FAILED: \(error)")
-
-                // When a control rejects SET_CUR, re-check whether its auto mode is actually
-                // on — some camera firmware reports auto disabled via GET_CUR but still locks
-                // the control. Detecting this lets us self-correct the toggle state and show
-                // a clear message instead of a raw USB error.
-                var autoLocked = false
-                switch control {
-                case .whiteBalanceTemperature:
-                    if let isAuto = try? device.getWhiteBalanceAuto(), isAuto {
-                        autoLocked = true
-                        Task { @MainActor [weak self] in
-                            guard let self, self.selectedCamera?.id == cameraID else { return }
-                            self.whiteBalanceAutoEnabled = true
-                        }
-                    }
-                case .exposureAbsolute:
-                    if let mode = try? device.getAutoExposureMode(), mode != 1 {
-                        autoLocked = true
-                        Task { @MainActor [weak self] in
-                            guard let self, self.selectedCamera?.id == cameraID else { return }
-                            self.autoExposureEnabled = true
-                        }
-                    }
-                case .focusAbsolute:
-                    if let isAuto = try? device.getFocusAuto(), isAuto {
-                        autoLocked = true
-                        Task { @MainActor [weak self] in
-                            guard let self, self.selectedCamera?.id == cameraID else { return }
-                            self.focusAutoSupported = true
-                            self.focusAutoEnabled = true
-                        }
-                    }
-                default:
-                    break
-                }
-
-                // Revert optimistic update and show an appropriate error message
-                let errorMessage = autoLocked
-                    ? "Disable auto mode first to adjust manually."
-                    : "Set failed: \(error.localizedDescription)"
-                if let actualValue = try? device.getValue(for: control) {
-                    if actualValue == value && !autoLocked {
-                        // Camera applied the value despite the USB error (firmware quirk) — treat as success.
-                        SettingsPersistence().save(value: value, for: control, cameraID: cameraID)
-                        Task { @MainActor [weak self] in
-                            guard let self, self.selectedCamera?.id == cameraID else { return }
-                            self.controls[control]?.currentValue = actualValue
-                            self.controls[control]?.error = nil
-                        }
-                    } else {
-                        Task { @MainActor [weak self] in
-                            guard let self, self.selectedCamera?.id == cameraID else { return }
-                            self.controls[control]?.currentValue = actualValue
-                            self.controls[control]?.error = errorMessage
-                        }
-                    }
+                persistence.save(value: value, for: control, cameraID: cameraID)
+                if control == .focusAbsolute, (try? device.getFocusAuto()) == false {
+                    persistence.saveFocusAuto(false, cameraID: cameraID)
                 }
             }
+            Task { @MainActor [weak self] in
+                guard let self, self.selectionGeneration == generation,
+                      self.controlRequests[control] == request else { return }
+                self.controlRequests[control] = nil
+                self.showControlReadback(result.value, confirmed: result.confirmed, for: control)
+            }
         }
+    }
+
+    private func showControlReadback(_ value: Int?, confirmed: Bool, for control: UVCControl) {
+        controls[control]?.isCurrentValueKnown = value != nil
+        if let value { controls[control]?.currentValue = value }
+        controls[control]?.error = confirmed ? nil : control.writeFailureMessage
+        if control == .focusAbsolute { focusRestoreFailed = !confirmed }
     }
 
     func setAutoExposure(_ enabled: Bool) {
-        guard let camera = selectedCamera,
-              let device = camera.uvcDevice,
-              autoExposureSupported else { return }
-        autoExposureEnabled = enabled
-        let cameraID = camera.id
-
-        ioQueue.async { [weak self] in
-            do {
-                // 1 = Manual, 8 = Aperture Priority (most cameras use this for "auto")
-                try device.setAutoExposureMode(enabled ? 8 : 1)
-                let mode = try device.getAutoExposureMode()
-                let actual = mode != 1
-                if actual == enabled {
-                    SettingsPersistence().saveExposureMode(mode, cameraID: cameraID)
-                }
-                Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.uvcDevice === device,
-                          self.autoExposureEnabled == enabled else { return }
-                    self.autoExposureEnabled = actual
-                }
-            } catch {
-                print("[UVC] setAutoExposureMode failed: \(error)")
-                Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.uvcDevice === device,
-                          self.autoExposureEnabled == enabled else { return }
-                    self.autoExposureEnabled = !enabled
-                }
-            }
-        }
+        guard autoExposureSupported else { return }
+        applyAdjustments(CameraPreset(name: "Exposure mode", values: [:], autoExposureEnabled: enabled))
     }
 
     func setWhiteBalanceAuto(_ enabled: Bool) {
-        guard let camera = selectedCamera,
-              let device = camera.uvcDevice,
-              whiteBalanceAutoSupported else { return }
-        whiteBalanceAutoEnabled = enabled
-        let cameraID = camera.id
-
-        ioQueue.async { [weak self] in
-            do {
-                try device.setWhiteBalanceAuto(enabled)
-                let actual = try device.getWhiteBalanceAuto()
-                if actual == enabled {
-                    SettingsPersistence().saveWhiteBalanceAuto(actual, cameraID: cameraID)
-                }
-                Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.uvcDevice === device,
-                          self.whiteBalanceAutoEnabled == enabled else { return }
-                    self.whiteBalanceAutoEnabled = actual
-                }
-            } catch {
-                print("[UVC] setWhiteBalanceAuto failed: \(error)")
-                Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.uvcDevice === device,
-                          self.whiteBalanceAutoEnabled == enabled else { return }
-                    self.whiteBalanceAutoEnabled = !enabled
-                }
-            }
-        }
+        guard whiteBalanceAutoSupported else { return }
+        applyAdjustments(CameraPreset(name: "White balance mode", values: [:], whiteBalanceAutoEnabled: enabled))
     }
 
     func setFocusAuto(_ enabled: Bool) {
-        guard let camera = selectedCamera,
-              let device = camera.uvcDevice,
-              focusAutoSupported else { return }
-        focusAutoEnabled = enabled
-        let cameraID = camera.id
-
-        ioQueue.async { [weak self] in
-            do {
-                try device.setFocusAuto(enabled)
-                let actual = try device.getFocusAuto()
-                if actual == enabled {
-                    SettingsPersistence().saveFocusAuto(actual, cameraID: cameraID)
-                }
-                Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.uvcDevice === device,
-                          self.focusAutoEnabled == enabled else { return }
-                    self.focusAutoEnabled = actual
-                    self.focusRestoreFailed = actual != enabled
-                }
-            } catch {
-                print("[UVC] setFocusAuto failed: \(error)")
-                Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.id == cameraID else { return }
-                    self.focusAutoEnabled = !enabled
-                }
-            }
-        }
+        guard focusAutoSupported else { return }
+        applyAdjustments(CameraPreset(name: "Focus mode", values: [:], focusAutoEnabled: enabled))
     }
 
     func resetToDefaults() {
-        for control in UVCControl.allCases {
-            guard let state = controls[control], state.isSupported else { continue }
-            guard !control.isManagedAutomatically(
-                autoExposure: autoExposureEnabled,
-                autoWhiteBalance: whiteBalanceAutoEnabled,
-                autoFocus: focusAutoEnabled
-            ) else { continue }
-            setValue(state.defaultValue, for: control)
+        let values = UVCControl.allCases.reduce(into: [String: Int]()) { values, control in
+            guard let state = controls[control], state.isSupported, state.hasDefault,
+                  !isManagedAutomatically(control) else { return }
+            values[control.rawValue] = state.defaultValue
         }
+        applyAdjustments(CameraPreset(name: "Camera defaults", values: values), rememberPrevious: true)
     }
 
-    func resetControl(_ control: UVCControl) {
-        guard let state = controls[control], state.isSupported else { return }
-        guard !control.isManagedAutomatically(
-            autoExposure: autoExposureEnabled,
-            autoWhiteBalance: whiteBalanceAutoEnabled,
-            autoFocus: focusAutoEnabled
-        ) else { return }
-        setValue(state.defaultValue, for: control)
+    func isManagedAutomatically(_ control: UVCControl, applying preset: CameraPreset? = nil) -> Bool {
+        control.isManagedAutomatically(
+            autoExposure: autoExposureSupported
+                ? preset?.exposureMode.map { $0 != 1 } ?? preset?.autoExposureEnabled ?? autoExposureEnabled
+                : autoExposureEnabled,
+            autoWhiteBalance: whiteBalanceAutoSupported
+                ? preset?.whiteBalanceAutoEnabled ?? whiteBalanceAutoEnabled : whiteBalanceAutoEnabled,
+            autoFocus: focusAutoSupported ? preset?.focusAutoEnabled ?? focusAutoEnabled : focusAutoEnabled
+        )
     }
 
     // MARK: - Presets
 
-    private func currentPresetValues() -> [String: Int] {
-        controls.reduce(into: [String: Int]()) { values, entry in
-            let (control, state) = entry
-            guard state.isSupported,
-                  !control.isManagedAutomatically(
-                      autoExposure: autoExposureEnabled,
-                      autoWhiteBalance: whiteBalanceAutoEnabled,
-                      autoFocus: focusAutoEnabled
-                  ) else { return }
+    func presetDetails(_ preset: CameraPreset) -> [String] {
+        var details: [String] = []
+        if autoExposureSupported, let auto = preset.exposureMode.map({ $0 != 1 }) ?? preset.autoExposureEnabled {
+            details.append(auto ? "Auto exposure" : "Manual exposure")
+        }
+        if whiteBalanceAutoSupported, let auto = preset.whiteBalanceAutoEnabled {
+            details.append(auto ? "Auto white balance" : "Manual white balance")
+        }
+        if focusAutoSupported, let auto = preset.focusAutoEnabled {
+            details.append(auto ? "Auto focus" : "Manual focus")
+        }
+        for control in UVCControl.allCases {
+            guard let value = preset.values[control.rawValue],
+                  let state = controls[control], state.isSupported,
+                  !isManagedAutomatically(control, applying: preset) else { continue }
+            let target = min(state.maximum, max(state.minimum, value))
+            details.append("\(control.displayName) · \(control.valueLabel(target))")
+        }
+        return details
+    }
+
+    private func currentPreset(name: String, starter: LightingPreset? = nil) -> CameraPreset {
+        var values: [String: Int] = [:]
+        for (control, state) in controls {
+            guard state.isSupported, state.isCurrentValueKnown, !isManagedAutomatically(control),
+                  starter?.editableControls.contains(control) ?? true else { continue }
             values[control.rawValue] = state.currentValue
         }
+        let includesWhiteBalance = starter?.editableControls.contains(.whiteBalanceTemperature) ?? true
+        return CameraPreset(
+            name: name, values: values,
+            autoExposureEnabled: starter == nil && autoExposureSupported ? autoExposureEnabled : nil,
+            whiteBalanceAutoEnabled: includesWhiteBalance && whiteBalanceAutoSupported ? whiteBalanceAutoEnabled : nil,
+            focusAutoEnabled: starter == nil && focusAutoSupported ? focusAutoEnabled : nil,
+            exposureMode: starter == nil && autoExposureSupported ? exposureMode : nil, starter: starter
+        )
     }
 
     func savePreset(name: String) {
-        guard let cameraID = selectedCamera?.id else { return }
-        let preset = CameraPreset(
-            name: name,
-            values: currentPresetValues(),
-            autoExposureEnabled: autoExposureSupported ? autoExposureEnabled : nil,
-            whiteBalanceAutoEnabled: whiteBalanceAutoSupported ? whiteBalanceAutoEnabled : nil,
-            focusAutoEnabled: focusAutoSupported ? focusAutoEnabled : nil
-        )
+        guard canSavePreset, let cameraID = selectedCamera?.id else { return }
+        let preset = currentPreset(name: name)
+        guard preset.hasAdjustments else { return }
         presets.append(preset)
         SettingsPersistence().savePresets(presets, cameraID: cameraID)
     }
 
     func applyPreset(_ preset: CameraPreset) {
-        // Disable automatic modes before applying their manual values. All USB
-        // operations use the same serial queue, so this ordering also reaches the
-        // camera in the correct sequence. Automatic modes are enabled afterwards,
-        // allowing the saved manual baseline to be restored first.
-        if preset.autoExposureEnabled == false, autoExposureSupported {
-            setAutoExposure(false)
-        }
-        if preset.whiteBalanceAutoEnabled == false, whiteBalanceAutoSupported {
-            setWhiteBalanceAuto(false)
-        }
-        if preset.focusAutoEnabled == false, focusAutoSupported {
-            setFocusAuto(false)
-        }
+        applyAdjustments(preset, rememberPrevious: true)
+    }
 
-        // A nil mode is from an older preset. In that case retain the current
-        // mode and avoid writing a manual value while that mode is active.
-        let effectiveAutoExposure = preset.autoExposureEnabled ?? autoExposureEnabled
-        let effectiveAutoWhiteBalance = preset.whiteBalanceAutoEnabled ?? whiteBalanceAutoEnabled
-        let effectiveAutoFocus = preset.focusAutoEnabled ?? focusAutoEnabled
-
-        for (rawValue, value) in preset.values {
-            guard let control = UVCControl(rawValue: rawValue) else { continue }
-            guard !control.isManagedAutomatically(
-                autoExposure: effectiveAutoExposure,
-                autoWhiteBalance: effectiveAutoWhiteBalance,
-                autoFocus: effectiveAutoFocus
-            ) else { continue }
-            setValue(value, for: control)
-        }
-
-        if preset.autoExposureEnabled == true, autoExposureSupported {
-            setAutoExposure(true)
-        }
-        if preset.whiteBalanceAutoEnabled == true, whiteBalanceAutoSupported {
-            setWhiteBalanceAuto(true)
-        }
-        if preset.focusAutoEnabled == true, focusAutoSupported {
-            setFocusAuto(true)
-        }
+    func restorePreviousSetup() {
+        guard let previousSetup else { return }
+        applyAdjustments(previousSetup, restoring: true)
     }
 
     func updatePreset(_ preset: CameraPreset) {
-        guard let cameraID = selectedCamera?.id,
+        guard canSavePreset, let cameraID = selectedCamera?.id,
               let index = presets.firstIndex(where: { $0.id == preset.id }) else { return }
-        presets[index].values = currentPresetValues()
-        presets[index].autoExposureEnabled = autoExposureSupported ? autoExposureEnabled : nil
-        presets[index].whiteBalanceAutoEnabled = whiteBalanceAutoSupported ? whiteBalanceAutoEnabled : nil
-        presets[index].focusAutoEnabled = focusAutoSupported ? focusAutoEnabled : nil
+        var updated = currentPreset(name: preset.name, starter: preset.starter)
+        guard updated.hasAdjustments else { return }
+        updated.id = preset.id
+        presets[index] = updated
         SettingsPersistence().savePresets(presets, cameraID: cameraID)
     }
 
     func deletePreset(_ preset: CameraPreset) {
-        guard let cameraID = selectedCamera?.id else { return }
+        guard canSavePreset, let cameraID = selectedCamera?.id else { return }
         presets.removeAll { $0.id == preset.id }
         SettingsPersistence().savePresets(presets, cameraID: cameraID)
+    }
+
+    // MARK: - Batch camera adjustments
+
+    private func applyAdjustments(_ preset: CameraPreset, rememberPrevious: Bool = false, restoring: Bool = false) {
+        guard !isLoading, !isApplyingAdjustments, controlRequests.isEmpty,
+              let camera = selectedCamera, let device = camera.uvcDevice, preset.hasAdjustments else { return }
+        isApplyingAdjustments = true
+        adjustmentMessage = nil
+        let generation = selectionGeneration
+        let ranges = controls.filter { control, state in
+            state.isSupported && (CameraMode(controlling: control) != .exposure || exposureMode != nil || !autoExposureEnabled)
+        }
+        let exposureModes = exposureModes
+        let expectedModes = [
+            CameraMode.exposure: exposureMode,
+            .whiteBalance: whiteBalanceAutoSupported ? (whiteBalanceAutoEnabled ? 1 : 0) : nil,
+            .focus: focusAutoSupported ? (focusAutoEnabled ? 1 : 0) : nil
+        ].compactMapValues { $0 }
+        ioQueue.async { [weak self] in
+            let result = Self.applyToCamera(
+                preset, device: device, cameraID: camera.id, ranges: ranges, expectedModes: expectedModes,
+                exposureModes: exposureModes, rememberPrevious: rememberPrevious, restoring: restoring
+            )
+            Task { @MainActor [weak self] in
+                guard let self, self.selectionGeneration == generation else { return }
+                for (control, readback) in result.readbacks {
+                    self.showControlReadback(readback.value, confirmed: readback.confirmed, for: control)
+                }
+                for (control, value) in result.refreshed {
+                    self.controls[control]?.currentValue = value
+                    self.controls[control]?.isCurrentValueKnown = true
+                    self.controls[control]?.error = nil
+                }
+                if let mode = result.modes[.exposure] {
+                    self.exposureMode = mode
+                    self.autoExposureEnabled = mode != 1
+                }
+                if let mode = result.modes[.whiteBalance] {
+                    self.whiteBalanceAutoEnabled = mode != 0
+                }
+                for control in result.unreadableControls {
+                    self.controls[control]?.isCurrentValueKnown = false
+                }
+                if let mode = result.modes[.focus] { self.focusAutoEnabled = mode != 0 }
+                self.previousSetup = SettingsPersistence().loadPreviousSetup(cameraID: camera.id)
+                self.adjustmentMessage = result.failed.isEmpty
+                    ? (restoring ? "Previous setup restored." : nil)
+                    : "Could not verify \(result.failed.joined(separator: ", "))."
+                self.isApplyingAdjustments = false
+            }
+        }
+    }
+
+    nonisolated private static func applyToCamera(
+        _ preset: CameraPreset, device: UVCDevice, cameraID: String, ranges: [UVCControl: ControlState],
+        expectedModes: [CameraMode: Int], exposureModes: [Int], rememberPrevious: Bool, restoring: Bool
+    ) -> AdjustmentResult {
+        let persistence = SettingsPersistence()
+        var result = AdjustmentResult()
+        var originalModes: [CameraMode: Int] = [:]
+        var requestedModes: [CameraMode: Int] = [:]
+        var unreadableModes: Set<CameraMode> = []
+        for mode in CameraMode.allCases {
+            guard expectedModes[mode] != nil else {
+                if restoring, mode.hasSetting(in: preset) { result.failed.append(mode.label) }
+                continue
+            }
+            guard let current = try? mode.read(from: device) else {
+                unreadableModes.insert(mode)
+                if mode.hasSetting(in: preset) { result.failed.append(mode.label) }
+                continue
+            }
+            originalModes[mode] = current
+            if let target = mode.target(in: preset, current: current, exposureModes: exposureModes) {
+                if target != current { requestedModes[mode] = target }
+            } else if restoring, mode.hasSetting(in: preset) {
+                result.failed.append(mode.label)
+            }
+        }
+
+        let plannedModes = originalModes.merging(requestedModes) { _, target in target }
+        var previous = CameraPreset(name: "Previous setup", values: [:])
+        for mode in CameraMode.allCases {
+            if requestedModes[mode] != nil, let original = originalModes[mode] {
+                mode.record(original, in: &previous)
+            }
+        }
+
+        var targets: [UVCControl: Int] = [:]
+        for control in UVCControl.allCases {
+            let requestedValue = preset.values[control.rawValue]
+            guard let state = ranges[control] else {
+                if restoring, requestedValue != nil { result.failed.append(control.displayName) }
+                continue
+            }
+            let mode = CameraMode(controlling: control)
+            let switchesMode = mode.map { requestedModes[$0] != nil } ?? false
+            let wasAutomatic = control.isManagedAutomatically(in: originalModes)
+            // Restore the camera's prior manual temperature before returning it
+            // to Auto White Balance. Other preset values follow their target mode.
+            let restoreHiddenTemperature = restoring && control == .whiteBalanceTemperature
+                && originalModes[.whiteBalance] == 0 && requestedModes[.whiteBalance] == 1
+            let canWrite = restoreHiddenTemperature || !control.isManagedAutomatically(in: plannedModes)
+            guard switchesMode || (requestedValue != nil && canWrite) else { continue }
+            let current = try? device.getValue(for: control)
+            let target = requestedValue.map { min(state.maximum, max(state.minimum, $0)) }
+            let changesValue = canWrite && target != nil && (target != current || switchesMode)
+            if rememberPrevious, !wasAutomatic, (switchesMode || changesValue), let current {
+                previous.values[control.rawValue] = current
+                if let mode, let original = originalModes[mode] { mode.record(original, in: &previous) }
+            }
+            guard changesValue, let target else { continue }
+            if mode.map({ unreadableModes.contains($0) }) == true || (rememberPrevious && !wasAutomatic && current == nil) {
+                result.failed.append(control.displayName)
+                continue
+            }
+            targets[control] = target
+        }
+
+        if rememberPrevious, previous.hasAdjustments, !targets.isEmpty || !requestedModes.isEmpty {
+            // Persist the original readbacks before issuing any writes.
+            persistence.savePreviousSetup(previous, cameraID: cameraID)
+        }
+
+        var failedModes = unreadableModes
+        result.modes = originalModes
+        func applyMode(_ mode: CameraMode, target: Int) {
+            try? mode.write(target, to: device)
+            let confirmed = try? mode.read(from: device)
+            result.modes[mode] = confirmed ?? originalModes[mode]
+            if confirmed == target {
+                mode.persist(target, cameraID: cameraID, in: persistence)
+            } else {
+                failedModes.insert(mode)
+                result.failed.append(mode.label)
+            }
+        }
+        let restoreTemperatureBeforeAuto = restoring && targets[.whiteBalanceTemperature] != nil
+            && requestedModes[.whiteBalance] == 1
+        for mode in CameraMode.allCases {
+            guard let target = requestedModes[mode], mode != .whiteBalance || !restoreTemperatureBeforeAuto else { continue }
+            applyMode(mode, target: target)
+        }
+
+        if rememberPrevious, targets[.whiteBalanceTemperature] != nil,
+           originalModes[.whiteBalance] == 1, result.modes[.whiteBalance] == 0,
+           let temperature = try? device.getValue(for: .whiteBalanceTemperature) {
+            previous.values[UVCControl.whiteBalanceTemperature.rawValue] = temperature
+            persistence.savePreviousSetup(previous, cameraID: cameraID)
+        }
+
+        for control in UVCControl.allCases {
+            guard let target = targets[control],
+                  CameraMode(controlling: control).map({ !failedModes.contains($0) }) ?? true,
+                  !control.isManagedAutomatically(in: result.modes) else { continue }
+            let applied = device.applyValue(target, for: control)
+            result.readbacks[control] = applied
+            if applied.confirmed {
+                persistence.save(value: target, for: control, cameraID: cameraID)
+            } else {
+                result.failed.append(control.displayName)
+                // A lighting preset that cannot set manual temperature should
+                // leave working auto white balance available.
+                if preset.starter != nil, control == .whiteBalanceTemperature, originalModes[.whiteBalance] == 1 {
+                    try? CameraMode.whiteBalance.write(1, to: device)
+                    if let auto = try? CameraMode.whiteBalance.read(from: device) {
+                        result.modes[.whiteBalance] = auto
+                        CameraMode.whiteBalance.persist(auto, cameraID: cameraID, in: persistence)
+                    }
+                }
+            }
+        }
+
+        if restoreTemperatureBeforeAuto {
+            applyMode(.whiteBalance, target: 1)
+        }
+
+        for control in UVCControl.allCases where ranges[control] != nil && result.readbacks[control] == nil {
+            guard let mode = CameraMode(controlling: control), requestedModes[mode] != nil,
+                  !failedModes.contains(mode), !control.isManagedAutomatically(in: result.modes) else { continue }
+            if let value = try? device.getValue(for: control) {
+                result.refreshed[control] = value
+            } else {
+                result.unreadableControls.insert(control)
+            }
+        }
+
+        if restoring, result.failed.isEmpty { persistence.savePreviousSetup(nil, cameraID: cameraID) }
+        if result.modes[.whiteBalance] == 1 {
+            result.unreadableControls.insert(.whiteBalanceTemperature)
+        }
+        return result
+    }
+}
+
+private struct AdjustmentResult: Sendable {
+    var readbacks: [UVCControl: (value: Int?, confirmed: Bool)] = [:]
+    var refreshed: [UVCControl: Int] = [:]
+    var unreadableControls: Set<UVCControl> = []
+    var modes: [CameraMode: Int] = [:]
+    var failed: [String] = []
+}
+
+private enum CameraMode: CaseIterable, Sendable {
+    case exposure, whiteBalance, focus
+
+    init?(controlling control: UVCControl) {
+        switch control {
+        case .exposureAbsolute, .gain, .backlightCompensation: self = .exposure
+        case .whiteBalanceTemperature: self = .whiteBalance
+        case .focusAbsolute: self = .focus
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .exposure: "exposure mode"
+        case .whiteBalance: "white balance mode"
+        case .focus: "focus mode"
+        }
+    }
+
+    func hasSetting(in preset: CameraPreset) -> Bool {
+        switch self {
+        case .exposure: preset.exposureMode != nil || preset.autoExposureEnabled != nil
+        case .whiteBalance: preset.whiteBalanceAutoEnabled != nil
+        case .focus: preset.focusAutoEnabled != nil
+        }
+    }
+
+    func target(in preset: CameraPreset, current: Int, exposureModes: [Int]) -> Int? {
+        switch self {
+        case .exposure:
+            let target: Int?
+            if let exact = preset.exposureMode {
+                target = exact
+            } else if let auto = preset.autoExposureEnabled {
+                target = auto ? (current == 1 ? exposureModes.first { $0 != 1 } : current) : 1
+            } else {
+                target = nil
+            }
+            return target.flatMap { $0 == current || exposureModes.contains($0) ? $0 : nil }
+        case .whiteBalance: return preset.whiteBalanceAutoEnabled.map { $0 ? 1 : 0 }
+        case .focus: return preset.focusAutoEnabled.map { $0 ? 1 : 0 }
+        }
+    }
+
+    func read(from device: UVCDevice) throws -> Int {
+        switch self {
+        case .exposure: try device.getAutoExposureMode()
+        case .whiteBalance: try device.getWhiteBalanceAuto() ? 1 : 0
+        case .focus: try device.getFocusAuto() ? 1 : 0
+        }
+    }
+
+    func write(_ value: Int, to device: UVCDevice) throws {
+        switch self {
+        case .exposure: try device.setAutoExposureMode(value)
+        case .whiteBalance: try device.setWhiteBalanceAuto(value != 0)
+        case .focus: try device.setFocusAuto(value != 0)
+        }
+    }
+
+    func record(_ value: Int, in preset: inout CameraPreset) {
+        switch self {
+        case .exposure: preset.exposureMode = value
+        case .whiteBalance: preset.whiteBalanceAutoEnabled = value != 0
+        case .focus: preset.focusAutoEnabled = value != 0
+        }
+    }
+
+    func persist(_ value: Int, cameraID: String, in persistence: SettingsPersistence) {
+        switch self {
+        case .exposure: persistence.saveExposureMode(value, cameraID: cameraID)
+        case .whiteBalance: persistence.saveWhiteBalanceAuto(value != 0, cameraID: cameraID)
+        case .focus: persistence.saveFocusAuto(value != 0, cameraID: cameraID)
+        }
+    }
+}
+
+private extension UVCControl {
+    func isManagedAutomatically(in modes: [CameraMode: Int]) -> Bool {
+        isManagedAutomatically(
+            autoExposure: modes[.exposure].map { $0 != 1 } ?? false,
+            autoWhiteBalance: modes[.whiteBalance] == 1,
+            autoFocus: modes[.focus] == 1
+        )
+    }
+
+    var writeFailureMessage: String {
+        self == .whiteBalanceTemperature
+            ? "The camera did not confirm the temperature. Try Auto White Balance."
+            : "The camera did not confirm this value."
     }
 }
