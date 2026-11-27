@@ -21,6 +21,39 @@ final class SettingsPersistenceTests: XCTestCase {
         super.tearDown()
     }
 
+    func testPortableFileOmitsLocalIdentityAndThumbnail() throws {
+        var source = CameraPreset(name: "Desk", values: ["hue": -10, "exposureAbsolute": 30_000],
+                                  focusAutoEnabled: false, exposureMode: 1, starter: .backlit)
+        source.thumbnailData = Data([1, 2, 3])
+        let data = try PresetFile(source).encoded()
+        let imported = try PresetFile.decode(data)
+        XCTAssertEqual(imported.name, source.name)
+        XCTAssertEqual(imported.values, source.values)
+        XCTAssertEqual(imported.focusAutoEnabled, false)
+        XCTAssertEqual(imported.exposureMode, 1)
+        XCTAssertNotEqual(imported.id, source.id)
+        XCTAssertNil(imported.thumbnailData)
+        XCTAssertNil(imported.starter)
+    }
+
+    func testPortableFileRejectsUnsupportedSchemaAndInvalidValues() throws {
+        for json in [
+            #"{"version":2,"name":"Desk","values":{"brightness":10}}"#,
+            #"{"version":1,"name":"Desk","values":{"brightness":65535}}"#,
+            #"{"version":1,"name":"Desk","values":{"focusAbsolute":-1}}"#,
+            #"{"version":1,"name":"Desk","values":{"other":1}}"#,
+            #"{"version":1,"name":"Desk","values":{},"exposureMode":3}"#,
+            #"{"version":1,"name":"Desk","values":{}}"#
+        ] {
+            XCTAssertThrowsError(try PresetFile.decode(Data(json.utf8)), json)
+        }
+    }
+
+    func testPresetNameCollisionsDoNotOverwriteExistingEntries() {
+        XCTAssertEqual(CameraPreset.unusedName("Desk", existing: ["desk", "Desk 2"]), "Desk 3")
+        XCTAssertEqual(CameraPreset.unusedName("Desk", existing: ["Daylight"]), "Desk")
+    }
+
     func testSavesLoadsAndClearsControlValuesPerCamera() {
         persistence.save(value: -12, for: .brightness, cameraID: "camera-a")
 

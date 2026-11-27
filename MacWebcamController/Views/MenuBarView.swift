@@ -35,6 +35,16 @@ struct MenuBarView: View {
                 }
             }
 
+            if !viewModel.presets.isEmpty {
+                Menu("Presets") {
+                    ForEach(viewModel.presets) { preset in
+                        Button(preset.name) { viewModel.applyPreset(preset) }
+                            .disabled(viewModel.presetDetails(preset).isEmpty)
+                    }
+                }
+                .disabled(!viewModel.canSavePreset)
+            }
+
             if showPreviewInMenuBar, viewModel.selectedCamera != nil {
                 if isMenuPreviewActive, let cameraID = viewModel.previewCameraID {
                     ZStack(alignment: .topTrailing) {

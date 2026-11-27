@@ -38,6 +38,7 @@
 		A100000028 /* PreviewExposureSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000028 /* PreviewExposureSampler.swift */; };
 		A100000029 /* PreviewScopesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000029 /* PreviewScopesView.swift */; };
 		A200000005 /* PreviewExposureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200000006 /* PreviewExposureTests.swift */; };
+		A100000030 /* PresetFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000030 /* PresetFile.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -86,6 +87,7 @@
 		B100000028 /* PreviewExposureSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewExposureSampler.swift; sourceTree = "<group>"; };
 		B100000029 /* PreviewScopesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewScopesView.swift; sourceTree = "<group>"; };
 		B200000006 /* PreviewExposureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewExposureTests.swift; sourceTree = "<group>"; };
+		B100000030 /* PresetFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetFile.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -187,6 +189,7 @@
 			isa = PBXGroup;
 			children = (
 				B100000022 /* SettingsPersistence.swift */,
+				B100000030 /* PresetFile.swift */,
 			);
 			path = Persistence;
 			sourceTree = "<group>";
@@ -339,6 +342,7 @@
 				A100000016 /* UVCDescriptorParser.swift in Sources */,
 				A100000017 /* UVCDeviceDiscovery.swift in Sources */,
 				A100000019 /* SettingsPersistence.swift in Sources */,
+				A100000030 /* PresetFile.swift in Sources */,
 				A100000020 /* UVCControlProber.swift in Sources */,
 				A100000021 /* CameraPreviewView.swift in Sources */,
 				A100000029 /* PreviewScopesView.swift in Sources */,

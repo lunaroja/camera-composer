@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MainWindowView: View {
     @Environment(CameraManager.self) private var cameraManager
@@ -609,6 +610,7 @@ private struct PresetShelf: View {
     @State private var newPresetName = ""
     @State private var showingNameField = false
     @State private var selectedPreset: UUID?
+    @State private var fileError: String?
     @FocusState private var nameFocused: Bool
 
     var body: some View {
@@ -616,6 +618,12 @@ private struct PresetShelf: View {
             HStack {
                 Text("Presets").font(.subheadline.weight(.semibold))
                 Spacer()
+                Button(action: importPreset) {
+                    Label("Import Preset", systemImage: "square.and.arrow.down")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Import a Camera Composer preset file")
+                .disabled(!viewModel.canSavePreset)
                 Button {
                     showingNameField.toggle()
                     newPresetName = ""
@@ -644,7 +652,20 @@ private struct PresetShelf: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(viewModel.presets) { preset in
-                            Button(preset.name) { selectedPreset = preset.id }
+                            Button {
+                                selectedPreset = preset.id
+                            } label: {
+                                VStack(spacing: 3) {
+                                    if let data = preset.thumbnailData, let thumbnail = NSImage(data: data) {
+                                        Image(nsImage: thumbnail)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 60, height: 32)
+                                            .accessibilityHidden(true)
+                                    }
+                                    Text(preset.name).lineLimit(1)
+                                }
+                            }
                                 .help("Review and apply \(preset.name)")
                                 .popover(isPresented: Binding(
                                     get: { selectedPreset == preset.id },
@@ -688,9 +709,17 @@ private struct PresetShelf: View {
         }
         .controlSize(.small)
         .padding(10)
+        .alert("Preset File", isPresented: Binding(
+            get: { fileError != nil }, set: { if !$0 { fileError = nil } }
+        )) {
+            Button("OK", role: .cancel) { fileError = nil }
+        } message: {
+            Text(fileError ?? "")
+        }
     }
 
     private func presetActions(_ preset: CameraPreset) -> some View {
+        let unavailable = viewModel.unsupportedSettings(in: preset)
         let details = viewModel.presetDetails(preset)
         return VStack(alignment: .leading, spacing: 10) {
             Text(preset.name).font(.headline)
@@ -700,6 +729,11 @@ private struct PresetShelf: View {
                 ForEach(details, id: \.self) { detail in
                     Text(detail).foregroundStyle(.secondary)
                 }
+            }
+            if !unavailable.isEmpty {
+                Text("Unavailable on this camera: \(unavailable.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             HStack {
                 Button("Apply") {
@@ -714,6 +748,27 @@ private struct PresetShelf: View {
                 }
                 .disabled(!viewModel.canSavePreset)
                 Menu {
+                    Button("Duplicate Preset") {
+                        selectedPreset = nil
+                        viewModel.duplicatePreset(preset)
+                    }
+                    Button("Export Preset…") {
+                        selectedPreset = nil
+                        exportPreset(preset)
+                    }
+                    Button("Choose Thumbnail…") {
+                        selectedPreset = nil
+                        chooseThumbnail(for: preset)
+                    }
+                    if preset.thumbnailData != nil {
+                        Button("Remove Thumbnail") {
+                            if let id = viewModel.selectedCameraID {
+                                viewModel.setPresetThumbnail(nil, presetID: preset.id, cameraID: id)
+                            }
+                            selectedPreset = nil
+                        }
+                    }
+                    Divider()
                     Button("Delete Preset", role: .destructive) {
                         selectedPreset = nil
                         viewModel.deletePreset(preset)
@@ -726,6 +781,55 @@ private struct PresetShelf: View {
             }
         }
         .padding(14)
+    }
+
+    private func importPreset() {
+        guard let cameraID = viewModel.selectedCameraID else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.prompt = "Import"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                let data = try PresetFile.read(url, maximumBytes: PresetFile.maximumBytes)
+                viewModel.addPreset(try PresetFile.decode(data), cameraID: cameraID)
+            } catch {
+                fileError = (error as? PresetFile.ValidationError)?.errorDescription ?? "Couldn’t read this preset file."
+            }
+        }
+    }
+
+    private func exportPreset(_ preset: CameraPreset) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Camera Composer Preset.json"
+        panel.prompt = "Export"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                let hasScope = url.startAccessingSecurityScopedResource()
+                defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
+                try PresetFile(preset).encoded().write(to: url, options: .atomic)
+            } catch {
+                fileError = "Couldn’t export this preset."
+            }
+        }
+    }
+
+    private func chooseThumbnail(for preset: CameraPreset) {
+        guard let cameraID = viewModel.selectedCameraID else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.prompt = "Choose Thumbnail"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                let data = try PresetFile.thumbnail(from: url)
+                viewModel.setPresetThumbnail(data, presetID: preset.id, cameraID: cameraID)
+            } catch {
+                fileError = (error as? PresetFile.ValidationError)?.errorDescription ?? "Couldn’t read this thumbnail."
+            }
+        }
     }
 
     private var trimmedName: String {

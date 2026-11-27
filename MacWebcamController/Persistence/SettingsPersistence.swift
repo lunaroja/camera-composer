@@ -11,6 +11,7 @@ struct CameraPreset: Codable, Identifiable, Sendable {
     var focusAutoEnabled: Bool?
     var exposureMode: Int?
     var starter: LightingPreset?
+    var thumbnailData: Data?
 
     init(name: String, values: [String: Int],
          autoExposureEnabled: Bool? = nil,
@@ -25,6 +26,19 @@ struct CameraPreset: Codable, Identifiable, Sendable {
         self.focusAutoEnabled = focusAutoEnabled
         self.exposureMode = exposureMode
         self.starter = starter
+    }
+
+    static func unusedName(_ preferred: String, existing: [String]) -> String {
+        let taken = Set(existing.map { $0.folding(options: .caseInsensitive, locale: .current) })
+        let base = String(preferred.prefix(PresetFile.maximumNameLength))
+        var candidate = base
+        var suffix = 2
+        while taken.contains(candidate.folding(options: .caseInsensitive, locale: .current)) {
+            let ending = " \(suffix)"
+            candidate = String(base.prefix(PresetFile.maximumNameLength - ending.count)) + ending
+            suffix += 1
+        }
+        return candidate
     }
 
     var hasAdjustments: Bool {

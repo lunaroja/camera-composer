@@ -545,7 +545,8 @@ final class CameraViewModel {
 
     func presetDetails(_ preset: CameraPreset) -> [String] {
         var details: [String] = []
-        if autoExposureSupported, let auto = preset.exposureMode.map({ $0 != 1 }) ?? preset.autoExposureEnabled {
+        if autoExposureSupported, preset.exposureMode.map({ exposureModes.contains($0) }) ?? true,
+           let auto = preset.exposureMode.map({ $0 != 1 }) ?? preset.autoExposureEnabled {
             details.append(auto ? "Auto exposure" : "Manual exposure")
         }
         if whiteBalanceAutoSupported, let auto = preset.whiteBalanceAutoEnabled {
@@ -583,7 +584,8 @@ final class CameraViewModel {
 
     func savePreset(name: String) {
         guard canSavePreset, let cameraID = selectedCamera?.id else { return }
-        let preset = currentPreset(name: name)
+        let availableName = CameraPreset.unusedName(name, existing: presets.map(\.name))
+        let preset = currentPreset(name: availableName)
         guard preset.hasAdjustments else { return }
         presets.append(preset)
         SettingsPersistence().savePresets(presets, cameraID: cameraID)
@@ -604,8 +606,47 @@ final class CameraViewModel {
         var updated = currentPreset(name: preset.name, starter: preset.starter)
         guard updated.hasAdjustments else { return }
         updated.id = preset.id
+        updated.thumbnailData = presets[index].thumbnailData
         presets[index] = updated
         SettingsPersistence().savePresets(presets, cameraID: cameraID)
+    }
+
+    func duplicatePreset(_ preset: CameraPreset) {
+        guard let cameraID = selectedCamera?.id else { return }
+        var copy = preset
+        copy.name = String(preset.name.prefix(PresetFile.maximumNameLength - 5)) + " Copy"
+        copy.starter = nil
+        addPreset(copy, cameraID: cameraID)
+    }
+
+    func addPreset(_ preset: CameraPreset, cameraID: String) {
+        guard canSavePreset, selectedCamera?.id == cameraID else { return }
+        var added = preset
+        added.id = UUID()
+        added.name = CameraPreset.unusedName(preset.name, existing: presets.map(\.name))
+        presets.append(added)
+        SettingsPersistence().savePresets(presets, cameraID: cameraID)
+        adjustmentMessage = "Added \(added.name)."
+    }
+
+    func setPresetThumbnail(_ data: Data?, presetID: UUID, cameraID: String) {
+        guard selectedCamera?.id == cameraID,
+              let index = presets.firstIndex(where: { $0.id == presetID }) else { return }
+        presets[index].thumbnailData = data
+        SettingsPersistence().savePresets(presets, cameraID: cameraID)
+    }
+
+    func unsupportedSettings(in preset: CameraPreset) -> [String] {
+        var names = UVCControl.allCases.filter {
+            preset.values[$0.rawValue] != nil && controls[$0]?.isSupported != true
+        }.map(\.displayName)
+        if (preset.exposureMode != nil || preset.autoExposureEnabled != nil)
+            && (!autoExposureSupported || preset.exposureMode.map { !exposureModes.contains($0) } == true) {
+            names.append("Exposure mode")
+        }
+        if preset.whiteBalanceAutoEnabled != nil, !whiteBalanceAutoSupported { names.append("White balance mode") }
+        if preset.focusAutoEnabled != nil, !focusAutoSupported { names.append("Focus mode") }
+        return names
     }
 
     func deletePreset(_ preset: CameraPreset) {
