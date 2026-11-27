@@ -23,6 +23,8 @@ During a hub handoff, **Waiting for camera** means macOS has yet to list the sel
 
 Camera Composer uses standard USB Video Class controls. Opal Composer still provides its proprietary effects, virtual camera and firmware maintenance. Camera Composer runs locally, without recording, transmitting or saving preview frames. Camera preferences and USB matching are local to each Mac.
 
+During the main preview, **Camera readback** samples focus, exposure, gain and white balance from the camera over USB. A dash means the camera did not provide a usable value. Some cameras, including the stock Opal C1, can return fixed values in auto mode. The readout does not change saved settings. Where the camera supports a focus point, turn on Auto Focus if shown and click the preview to set the lens target. The camera owns the autofocus operation. The focus point is session-dependent.
+
 ## Build and test
 
 Use macOS 26 or later on Apple silicon, with Xcode 26 or later. Select the full Xcode installation with `xcode-select` or `DEVELOPER_DIR`. Open `MacWebcamController.xcodeproj` and choose the **MacWebcamController** scheme.

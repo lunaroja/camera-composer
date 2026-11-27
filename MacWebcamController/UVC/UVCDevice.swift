@@ -49,6 +49,7 @@ enum UVCDeviceError: Error, LocalizedError {
     case requestFailed(UVCRequest, UVCControl, Error)
     case rawRequestFailed(String, Error)
     case stall
+    case shortRead(expected: Int, actual: UInt)
 
     var errorDescription: String? {
         switch self {
@@ -58,6 +59,7 @@ enum UVCDeviceError: Error, LocalizedError {
         case .requestFailed(_, let c, let e): "UVC request for \(c.displayName) failed: \(e.localizedDescription)"
         case .rawRequestFailed(let name, let e): "\(name) failed: \(e.localizedDescription)"
         case .stall:                       "Camera rejected the control request (STALL)."
+        case .shortRead(let expected, let actual): "Camera returned \(actual) of \(expected) bytes."
         }
     }
 }
@@ -171,11 +173,12 @@ final class UVCDevice: @unchecked Sendable {
     // MARK: - Core Control Request
 
     /// Sends a raw UVC class-specific control request on the device's default control endpoint.
+    @discardableResult
     private func sendRaw(
         bmRequestType: UInt8, bRequest: UInt8,
         wValue: UInt16, wIndex: UInt16,
-        data: NSMutableData
-    ) throws {
+        data: NSMutableData, timeout: TimeInterval = 5
+    ) throws -> UInt {
         var req = IOUSBDeviceRequest()
         req.bmRequestType = bmRequestType
         req.bRequest = bRequest
@@ -184,10 +187,12 @@ final class UVCDevice: @unchecked Sendable {
         req.wLength = UInt16(data.length)
 
         var bytesTransferred: UInt = 0
-        try hostDevice.__send(req, data: data, bytesTransferred: &bytesTransferred, completionTimeout: 5.0)
+        try hostDevice.__send(req, data: data, bytesTransferred: &bytesTransferred, completionTimeout: timeout)
+        return bytesTransferred
     }
 
-    private func sendRequest(_ request: UVCRequest, control: UVCControl, dataLength: Int? = nil) throws -> Data {
+    private func sendRequest(_ request: UVCRequest, control: UVCControl, dataLength: Int? = nil,
+                             timeout: TimeInterval = 5) throws -> Data {
         let length = dataLength ?? control.dataLength
         let unitID = unitID(for: control)
         let wValue = UInt16(control.selector) << 8
@@ -195,8 +200,9 @@ final class UVCDevice: @unchecked Sendable {
 
         let mutableData = NSMutableData(length: length) ?? NSMutableData()
         do {
-            try sendRaw(bmRequestType: request.bmRequestType, bRequest: request.rawValue,
-                        wValue: wValue, wIndex: wIndex, data: mutableData)
+            let count = try sendRaw(bmRequestType: request.bmRequestType, bRequest: request.rawValue,
+                                    wValue: wValue, wIndex: wIndex, data: mutableData, timeout: timeout)
+            guard count == length else { throw UVCDeviceError.shortRead(expected: length, actual: count) }
         } catch {
             throw UVCDeviceError.requestFailed(request, control, error)
         }
@@ -207,8 +213,9 @@ final class UVCDevice: @unchecked Sendable {
 
     // MARK: - Public Slider Controls
 
-    func getValue(for control: UVCControl, request: UVCRequest = .getCurrent) throws -> Int {
-        let data = try sendRequest(request, control: control)
+    func getValue(for control: UVCControl, request: UVCRequest = .getCurrent,
+                  timeout: TimeInterval = 5) throws -> Int {
+        let data = try sendRequest(request, control: control, timeout: timeout)
         return UVCValueCodec.decode(data, signed: control.isSigned)
     }
 

@@ -57,6 +57,7 @@ final class CameraViewModel {
     private(set) var adjustmentMessage: String?
     private(set) var isApplyingAdjustments = false
     private var controlRequests: [UVCControl: UUID] = [:]
+    private var liveControlRanges: [UVCControl: ClosedRange<Int>] = [:]
     private var exposureMode: Int?
     private var exposureModes: [Int] = []
 
@@ -135,6 +136,7 @@ final class CameraViewModel {
         isApplyingAdjustments = false
         adjustmentMessage = nil
         controlRequests.removeAll()
+        liveControlRanges.removeAll()
 
         let persistence = SettingsPersistence()
         presets = camera.map { persistence.loadPresets(cameraID: $0.id) } ?? []
@@ -182,6 +184,7 @@ final class CameraViewModel {
         retryCount: Int = 0
     ) {
         var updated: [UVCControl: ControlState] = [:]
+        var readableRanges: [UVCControl: ClosedRange<Int>] = [:]
 
         for control in UVCControl.allCases {
             var state = ControlState()
@@ -195,13 +198,20 @@ final class CameraViewModel {
             // Probe both ends before exposing a slider or discrete setting.
             guard let minimum = try? device.getValue(for: control, request: .getMinimum),
                   let maximum = try? device.getValue(for: control, request: .getMaximum),
-                  maximum > minimum else {
+                  maximum >= minimum else {
                 state.isSupported = false
                 updated[control] = state
                 continue
             }
-            if let info = try? device.getInfo(for: control),
-               !info.contains(.supportsSet) || !info.contains(.supportsGet) {
+            let info = try? device.getInfo(for: control)
+            let canRead = info?.contains(.supportsGet) ?? true
+            if canRead, Self.liveControls.contains(control) {
+                // Zero is valid for focus and gain, but no shutter or kelvin reading.
+                let lower = control == .whiteBalanceTemperature || control == .exposureAbsolute
+                    ? max(1, minimum) : minimum
+                if lower <= maximum { readableRanges[control] = lower...maximum }
+            }
+            if !canRead || info?.contains(.supportsSet) == false || maximum == minimum {
                 state.isSupported = false
                 updated[control] = state
                 continue
@@ -336,6 +346,7 @@ final class CameraViewModel {
         let restoreFailed = focusRestoreFailed
 
         let finalControls = updated
+        let finalReadableRanges = readableRanges
         let finalExposureMode = exposureMode
         let finalExposureModes = exposureModes
         let anySupported = finalControls.values.contains { $0.isSupported }
@@ -344,6 +355,7 @@ final class CameraViewModel {
             guard let self, self.selectionGeneration == generation else { return }
             self.focusRestoreFailed = restoreFailed
             self.controls = finalControls
+            self.liveControlRanges = finalReadableRanges
             self.autoExposureSupported = aeSupported
             self.autoExposureEnabled = aeEnabled
             self.exposureMode = finalExposureMode
@@ -374,6 +386,30 @@ final class CameraViewModel {
                 self.settlePreview(for: generation)
             }
         }
+    }
+
+    nonisolated private static let liveControls: [UVCControl] = [.focusAbsolute, .exposureAbsolute, .gain, .whiteBalanceTemperature]
+
+    /// A preview-only snapshot. Keep device readback separate from the editable and saved controls.
+    func readLiveControls(cameraID: String) async -> [UVCControl: Int] {
+        guard !Task.isCancelled, previewCameraID == cameraID,
+              !isLoading, !isApplyingAdjustments, let device = selectedCamera?.uvcDevice else { return [:] }
+        let generation = selectionGeneration
+        let candidates = liveControlRanges
+
+        let values: [UVCControl: Int] = await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let sample = candidates.reduce(into: [UVCControl: Int]()) { result, candidate in
+                    let (control, range) = candidate
+                    guard let value = try? device.getValue(for: control, timeout: 0.2),
+                          range.contains(value) else { return }
+                    result[control] = value
+                }
+                continuation.resume(returning: sample)
+            }
+        }
+        guard selectionGeneration == generation, !Task.isCancelled else { return [:] }
+        return values
     }
 
     // MARK: - Setting Values

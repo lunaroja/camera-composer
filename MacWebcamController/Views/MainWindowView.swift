@@ -21,8 +21,15 @@ struct MainWindowView: View {
             } else {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
-                        stage
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(spacing: 0) {
+                            stage
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            if let id = viewModel.previewCameraID, !previewPaused, previewController.liveCameraID == id,
+                               viewModel.selectedCamera?.uvcDevice != nil {
+                                LiveCameraReadings(cameraID: id)
+                                    .id(id)
+                            }
+                        }
                         Divider()
                         controlRail
                             .frame(width: min(336, max(272, geometry.size.width * 0.28)))
@@ -100,6 +107,11 @@ struct MainWindowView: View {
         .disabled(cameraManager.cameras.isEmpty)
     }
 
+    private func allowsTapToFocus(cameraID: String) -> Bool {
+        previewController.focusPointCameraID == cameraID && !viewModel.isApplyingAdjustments
+            && (!viewModel.focusAutoSupported || viewModel.focusAutoEnabled)
+    }
+
     private var stage: some View {
         GeometryReader { geometry in
             // Fit the widescreen canvas to both axes so resizing allocates extra
@@ -109,7 +121,13 @@ struct MainWindowView: View {
                 Color.black
                 if let cameraID = viewModel.previewCameraID, !previewPaused {
                     CameraPreviewView(cameraID: cameraID, releaseImmediatelyWhenRemoved: true,
-                                      magnification: magnified ? 2 : 1, requiresActiveWindow: false)
+                                      magnification: magnified ? 2 : 1, requiresActiveWindow: false,
+                                      allowsTapToFocus: allowsTapToFocus(cameraID: cameraID))
+                    if allowsTapToFocus(cameraID: cameraID) {
+                        previewMessage("Click to focus", icon: "viewfinder")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            .padding(8)
+                    }
                     if let message = previewController.status.placeholder {
                         previewMessage(message, icon: "video.slash")
                     }
@@ -197,6 +215,44 @@ struct MainWindowView: View {
         .controlSize(.small)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
+    }
+}
+
+private struct LiveCameraReadings: View {
+    @Environment(CameraViewModel.self) private var viewModel
+    @Environment(CameraPreviewController.self) private var previewController
+    let cameraID: String
+    @State private var sample: [UVCControl: Int] = [:]
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("Camera readback")
+                .fontWeight(.medium)
+            value(.focusAbsolute)
+            value(.exposureAbsolute)
+            value(.gain)
+            value(.whiteBalanceTemperature, label: "WB")
+        }
+        .font(.caption.monospacedDigit())
+        .lineLimit(1)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 7)
+        .padding(.horizontal, 8)
+        .help("Camera-reported USB values. Some cameras return fixed values in auto mode. A dash means unavailable.")
+        .task {
+            while !Task.isCancelled, previewController.liveCameraID == cameraID {
+                let values = await viewModel.readLiveControls(cameraID: cameraID)
+                guard !Task.isCancelled, previewController.liveCameraID == cameraID else { return }
+                sample = values
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func value(_ control: UVCControl, label: String? = nil) -> some View {
+        let reading = sample[control].map(control.valueLabel)
+        return Text("\(label ?? control.displayName) \(reading ?? "—")")
+            .accessibilityLabel("\(control.displayName) \(reading ?? "unavailable")")
     }
 }
 

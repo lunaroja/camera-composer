@@ -28,6 +28,8 @@ enum CameraPreviewStatus: Sendable {
 final class CameraPreviewController: @unchecked Sendable {
     @ObservationIgnored let session = AVCaptureSession()
     @MainActor private(set) var status: CameraPreviewStatus = .idle
+    @MainActor private(set) var liveCameraID: String?
+    @MainActor private(set) var focusPointCameraID: String?
 
     @ObservationIgnored private let sessionQueue = DispatchQueue(
         label: "com.macwebcamcontroller.preview.session",
@@ -99,10 +101,12 @@ final class CameraPreviewController: @unchecked Sendable {
         }
     }
 
-    private func publish(_ status: CameraPreviewStatus, cameraID: String?) {
+    private func publish(_ status: CameraPreviewStatus, cameraID: String?, allowsFocusPoint: Bool = false) {
         Task { @MainActor [weak self] in
             guard let self, self.desiredCameraID == cameraID else { return }
             self.status = status
+            self.liveCameraID = status == .live ? cameraID : nil
+            self.focusPointCameraID = status == .live && allowsFocusPoint ? cameraID : nil
         }
     }
 
@@ -203,10 +207,42 @@ final class CameraPreviewController: @unchecked Sendable {
             session.startRunning()
         }
         if session.isRunning {
-            publish(.live, cameraID: cameraID)
+            publish(.live, cameraID: cameraID, allowsFocusPoint: focusMode(for: device) != nil)
         } else {
             releaseCaptureGraph(clearDeviceObservation: false)
             retryStart(cameraID: cameraID, attempt: retry)
+        }
+    }
+
+    /// Prefer the device's continuous mode so a focus point can guide its own autofocus loop.
+    private func focusMode(for device: AVCaptureDevice) -> AVCaptureDevice.FocusMode? {
+        guard device.isFocusPointOfInterestSupported else { return nil }
+        if device.isFocusModeSupported(.continuousAutoFocus) { return .continuousAutoFocus }
+        if device.isFocusModeSupported(.autoFocus) { return .autoFocus }
+        return nil
+    }
+
+    func focus(at point: CGPoint, cameraID: String) async -> Bool {
+        guard (0...1).contains(point.x), (0...1).contains(point.y) else { return false }
+        return await withCheckedContinuation { continuation in
+            sessionQueue.async { [self] in
+                guard desiredCameraID == cameraID, configuredDeviceID == cameraID, session.isRunning,
+                      let device = observedDevice, device.uniqueID == cameraID,
+                      device.isConnected, !device.isInUseByAnotherApplication,
+                      let mode = focusMode(for: device) else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                do {
+                    try device.lockForConfiguration()
+                    defer { device.unlockForConfiguration() }
+                    device.focusPointOfInterest = point
+                    device.focusMode = mode
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
         }
     }
 
@@ -310,13 +346,15 @@ struct CameraPreviewView: NSViewRepresentable {
     let releaseImmediatelyWhenRemoved: Bool
     let magnification: CGFloat
     let requiresActiveWindow: Bool
+    let allowsTapToFocus: Bool
 
     init(cameraID: String?, releaseImmediatelyWhenRemoved: Bool = false,
-         magnification: CGFloat = 1, requiresActiveWindow: Bool = true) {
+         magnification: CGFloat = 1, requiresActiveWindow: Bool = true, allowsTapToFocus: Bool = false) {
         self.cameraID = cameraID
         self.releaseImmediatelyWhenRemoved = releaseImmediatelyWhenRemoved
         self.magnification = magnification
         self.requiresActiveWindow = requiresActiveWindow
+        self.allowsTapToFocus = allowsTapToFocus
     }
 
     func makeNSView(context: Context) -> CameraPreviewNSView {
@@ -328,6 +366,7 @@ struct CameraPreviewView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: CameraPreviewNSView, context: Context) {
+        nsView.allowsTapToFocus = allowsTapToFocus
         nsView.updateMagnification(magnification)
         nsView.updateDevice(cameraID)
     }
@@ -351,6 +390,9 @@ final class CameraPreviewNSView: NSView {
     private let requiresActiveWindow: Bool
     private let previewLayer: AVCaptureVideoPreviewLayer
     private var magnification: CGFloat = 1
+    var allowsTapToFocus = false
+    private var focusMarker: Task<Void, Never>?
+    private let focusRing = CAShapeLayer()
 
     init(controller: CameraPreviewController, releaseImmediatelyWhenRemoved: Bool,
          requiresActiveWindow: Bool) {
@@ -368,6 +410,10 @@ final class CameraPreviewNSView: NSView {
         previewLayer.videoGravity = .resizeAspect
         previewLayer.backgroundColor = NSColor.black.cgColor
         layer?.addSublayer(previewLayer)
+        focusRing.fillColor = nil
+        focusRing.strokeColor = NSColor.white.cgColor
+        focusRing.lineWidth = 2
+        layer?.addSublayer(focusRing)
     }
 
     required init?(coder: NSCoder) {
@@ -385,6 +431,29 @@ final class CameraPreviewNSView: NSView {
         CATransaction.commit()
     }
 
+    override func mouseDown(with event: NSEvent) {
+        guard allowsTapToFocus, let cameraID = currentDeviceID, controller.focusPointCameraID == cameraID,
+              let layer, previewLayer.connection?.isActive == true else {
+            super.mouseDown(with: event)
+            return
+        }
+        let local = convert(event.locationInWindow, from: nil)
+        let layerPoint = previewLayer.convert(local, from: layer)
+        let point = previewLayer.captureDevicePointConverted(fromLayerPoint: layerPoint)
+        guard (0...1).contains(point.x), (0...1).contains(point.y) else { return }
+
+        focusMarker?.cancel()
+        focusRing.path = nil
+        focusMarker = Task { [weak self, controller] in
+            guard await controller.focus(at: point, cameraID: cameraID), !Task.isCancelled,
+                  let self, self.currentDeviceID == cameraID else { return }
+            let mark = CGRect(x: local.x - 17, y: local.y - 17, width: 34, height: 34)
+            self.focusRing.path = CGPath(roundedRect: mark, cornerWidth: 5, cornerHeight: 5, transform: nil)
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { self.focusRing.path = nil }
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         observeWindow(window)
@@ -399,6 +468,8 @@ final class CameraPreviewNSView: NSView {
 
     func updateDevice(_ deviceID: String?) {
         if deviceID != currentDeviceID {
+            focusMarker?.cancel()
+            focusRing.path = nil
             detachFromSession(immediately: false)
             currentDeviceID = deviceID
         }
@@ -407,6 +478,8 @@ final class CameraPreviewNSView: NSView {
     }
 
     func detach() {
+        focusMarker?.cancel()
+        focusRing.path = nil
         observeWindow(nil)
         detachFromSession(immediately: releaseImmediatelyWhenRemoved)
         currentDeviceID = nil
