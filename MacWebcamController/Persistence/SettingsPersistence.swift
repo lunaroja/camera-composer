@@ -71,6 +71,22 @@ struct SettingsPersistence {
         }
     }
 
+    func saveExposureMode(_ mode: Int, cameraID: String) {
+        defaults.set(mode, forKey: "camera.\(cameraID).exposureMode")
+    }
+
+    func loadExposureMode(cameraID: String) -> Int? {
+        defaults.object(forKey: "camera.\(cameraID).exposureMode") as? Int
+    }
+
+    func saveWhiteBalanceAuto(_ enabled: Bool, cameraID: String) {
+        defaults.set(enabled, forKey: "camera.\(cameraID).whiteBalanceAutoEnabled")
+    }
+
+    func loadWhiteBalanceAuto(cameraID: String) -> Bool? {
+        defaults.object(forKey: "camera.\(cameraID).whiteBalanceAutoEnabled") as? Bool
+    }
+
     func saveFocusAuto(_ enabled: Bool, cameraID: String) {
         defaults.set(enabled, forKey: "camera.\(cameraID).focusAutoEnabled")
     }
@@ -107,6 +123,14 @@ struct SettingsPersistence {
             guard load(for: control, cameraID: newCameraID) == nil,
                   let value = load(for: control, cameraID: oldCameraID) else { continue }
             save(value: value, for: control, cameraID: newCameraID)
+        }
+
+        if let mode = loadExposureMode(cameraID: oldCameraID), loadExposureMode(cameraID: newCameraID) == nil {
+            saveExposureMode(mode, cameraID: newCameraID)
+        }
+        if let whiteBalance = loadWhiteBalanceAuto(cameraID: oldCameraID),
+           loadWhiteBalanceAuto(cameraID: newCameraID) == nil {
+            saveWhiteBalanceAuto(whiteBalance, cameraID: newCameraID)
         }
 
         if let focusAuto = loadFocusAuto(cameraID: oldCameraID), loadFocusAuto(cameraID: newCameraID) == nil {

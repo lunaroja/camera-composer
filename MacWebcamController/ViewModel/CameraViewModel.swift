@@ -14,6 +14,12 @@ final class CameraViewModel {
     private(set) var lastSelectedHardware: PhysicalCameraIdentity?
     private var focusRestoreFailed = false
     private var waitingForVideoDiscovery = false
+    private var selectionGeneration = UUID()
+    private(set) var isPreparingPreview = false
+
+    var previewCameraID: String? {
+        isPreparingPreview ? nil : selectedCamera?.id
+    }
 
     var connectionSummary: String {
         guard selectedCamera != nil else {
@@ -99,8 +105,10 @@ final class CameraViewModel {
                 CameraSelection(id: camera.id, name: camera.name, hardware: lastSelectedHardware)
             )
         }
+        selectionGeneration = UUID()
         selectedCamera = camera
         selectedCameraID = camera?.id
+        isPreparingPreview = camera != nil
         errorMessage = camera == nil ? lastSelectedCameraName.map { "Waiting for \($0) to reconnect." } : nil
         resetControls()
         isLoading = false
@@ -114,8 +122,10 @@ final class CameraViewModel {
 
         presets = SettingsPersistence().loadPresets(cameraID: camera?.id ?? "")
 
-        guard let camera, let device = camera.uvcDevice else {
-            print("[ViewModel] selectCamera: no UVC device for '\(camera?.name ?? "nil")'")
+        guard let camera else { return }
+        let generation = selectionGeneration
+        guard let device = camera.uvcDevice else {
+            settlePreview(for: generation)
             return
         }
 
@@ -124,7 +134,17 @@ final class CameraViewModel {
         let cameraID = camera.id
         ioQueue.async { [weak self] in
             guard let self else { return }
-            self.loadControls(from: device, cameraID: cameraID)
+            self.loadControls(from: device, cameraID: cameraID, generation: generation)
+        }
+    }
+
+    private func settlePreview(for generation: UUID) {
+        // A hub can publish a camera before its connection is stable. Restart the
+        // wait after each selection and keep capture closed until restoration runs.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_500))
+            guard let self, self.selectionGeneration == generation else { return }
+            self.isPreparingPreview = false
         }
     }
 
@@ -140,6 +160,7 @@ final class CameraViewModel {
     nonisolated private func loadControls(
         from device: UVCDevice,
         cameraID: String,
+        generation: UUID,
         retryCount: Int = 0
     ) {
         var updated: [UVCControl: ControlState] = [:]
@@ -194,7 +215,35 @@ final class CameraViewModel {
         let saved = persistence.loadAll(cameraID: cameraID)
         let savedFocusAuto = persistence.loadFocusAuto(cameraID: cameraID)
 
+        // Restore auto modes first so the device accepts saved manual values.
+        let aeSupported = device.isAutoExposureSupported
+        let savedExposureMode = persistence.loadExposureMode(cameraID: cameraID)
+        var exposureMode: Int?
+        if aeSupported {
+            exposureMode = try? device.getAutoExposureMode()
+            if let savedExposureMode, exposureMode != savedExposureMode {
+                try? device.setAutoExposureMode(savedExposureMode)
+                exposureMode = try? device.getAutoExposureMode()
+            }
+        }
+        let aeEnabled = exposureMode.map { $0 != 1 } ?? false
+
+        let wbAutoSupported = device.isWhiteBalanceAutoSupported
+        let savedWhiteBalance = persistence.loadWhiteBalanceAuto(cameraID: cameraID)
+        var whiteBalanceAuto: Bool?
+        if wbAutoSupported {
+            whiteBalanceAuto = try? device.getWhiteBalanceAuto()
+            if let savedWhiteBalance, whiteBalanceAuto != savedWhiteBalance {
+                try? device.setWhiteBalanceAuto(savedWhiteBalance)
+                whiteBalanceAuto = try? device.getWhiteBalanceAuto()
+            }
+        }
+        let wbAutoEnabled = whiteBalanceAuto ?? false
+
         for (control, savedValue) in saved where control != .focusAbsolute {
+            guard !control.isManagedAutomatically(autoExposure: aeEnabled,
+                                                     autoWhiteBalance: wbAutoEnabled,
+                                                     autoFocus: false) else { continue }
             if var state = updated[control], state.isSupported {
                 let clamped = max(state.minimum, min(state.maximum, savedValue))
                 if clamped != state.currentValue {
@@ -207,19 +256,6 @@ final class CameraViewModel {
                     }
                 }
             }
-        }
-
-        // Read auto-mode state
-        let aeSupported = device.isAutoExposureSupported
-        var aeEnabled = false
-        if aeSupported {
-            aeEnabled = (try? device.getAutoExposureMode()).map { $0 != 1 } ?? false
-        }
-
-        let wbAutoSupported = device.isWhiteBalanceAutoSupported
-        var wbAutoEnabled = false
-        if wbAutoSupported {
-            wbAutoEnabled = (try? device.getWhiteBalanceAuto()) ?? false
         }
 
         // Focus Auto is D17 in the Camera Terminal descriptor. Some cameras omit
@@ -264,7 +300,7 @@ final class CameraViewModel {
         let finalControls = updated
         let anySupported = finalControls.values.contains { $0.isSupported }
         Task { @MainActor [weak self] in
-            guard let self, self.selectedCamera?.uvcDevice === device else { return }
+            guard let self, self.selectionGeneration == generation else { return }
             self.focusRestoreFailed = restoreFailed
             self.controls = finalControls
             self.autoExposureSupported = aeSupported
@@ -273,23 +309,22 @@ final class CameraViewModel {
             self.whiteBalanceAutoEnabled = wbAutoEnabled
             self.focusAutoSupported = focusAutoSupported
             self.focusAutoEnabled = focusAutoEnabled
-            self.isLoading = false
-
-            // If every control failed it's almost certainly a timing issue (USB device not
-            // fully enumerated yet). Retry once after 1.5 s — covers different-port plug-ins
-            // where full re-enumeration takes longer than the initial connect delay.
-            if !anySupported, retryCount < 1 {
-                print("[ViewModel] All controls unsupported — retrying after delay (timing issue?)")
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled, self.selectedCamera?.uvcDevice === device else { return }
-                self.isLoading = true
+            // Video discovery can precede a usable control interface. Retry transient
+            // probe and focus errors while preview is still suspended.
+            if (!anySupported || restoreFailed), retryCount < 1 {
+                try? await Task.sleep(for: .milliseconds(1_500))
+                guard self.selectionGeneration == generation else { return }
                 self.ioQueue.async { [weak self] in
                     self?.loadControls(
                         from: device,
                         cameraID: cameraID,
+                        generation: generation,
                         retryCount: retryCount + 1
                     )
                 }
+            } else {
+                self.isLoading = false
+                self.settlePreview(for: generation)
             }
         }
     }
@@ -397,10 +432,21 @@ final class CameraViewModel {
             do {
                 // 1 = Manual, 8 = Aperture Priority (most cameras use this for "auto")
                 try device.setAutoExposureMode(enabled ? 8 : 1)
+                let mode = try device.getAutoExposureMode()
+                let actual = mode != 1
+                if actual == enabled {
+                    SettingsPersistence().saveExposureMode(mode, cameraID: cameraID)
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, self.selectedCamera?.uvcDevice === device,
+                          self.autoExposureEnabled == enabled else { return }
+                    self.autoExposureEnabled = actual
+                }
             } catch {
                 print("[UVC] setAutoExposureMode failed: \(error)")
                 Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.id == cameraID else { return }
+                    guard let self, self.selectedCamera?.uvcDevice === device,
+                          self.autoExposureEnabled == enabled else { return }
                     self.autoExposureEnabled = !enabled
                 }
             }
@@ -417,10 +463,20 @@ final class CameraViewModel {
         ioQueue.async { [weak self] in
             do {
                 try device.setWhiteBalanceAuto(enabled)
+                let actual = try device.getWhiteBalanceAuto()
+                if actual == enabled {
+                    SettingsPersistence().saveWhiteBalanceAuto(actual, cameraID: cameraID)
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, self.selectedCamera?.uvcDevice === device,
+                          self.whiteBalanceAutoEnabled == enabled else { return }
+                    self.whiteBalanceAutoEnabled = actual
+                }
             } catch {
                 print("[UVC] setWhiteBalanceAuto failed: \(error)")
                 Task { @MainActor [weak self] in
-                    guard let self, self.selectedCamera?.id == cameraID else { return }
+                    guard let self, self.selectedCamera?.uvcDevice === device,
+                          self.whiteBalanceAutoEnabled == enabled else { return }
                     self.whiteBalanceAutoEnabled = !enabled
                 }
             }

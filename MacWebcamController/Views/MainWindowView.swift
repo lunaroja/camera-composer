@@ -107,14 +107,16 @@ struct MainWindowView: View {
             let width = min(geometry.size.width, geometry.size.height * 16 / 9)
             ZStack {
                 Color.black
-                if let camera = viewModel.selectedCamera, !previewPaused {
-                    CameraPreviewView(cameraID: camera.id, releaseImmediatelyWhenRemoved: true,
+                if let cameraID = viewModel.previewCameraID, !previewPaused {
+                    CameraPreviewView(cameraID: cameraID, releaseImmediatelyWhenRemoved: true,
                                       magnification: magnified ? 2 : 1, requiresActiveWindow: false)
                     if let message = previewController.status.placeholder {
                         previewMessage(message, icon: "video.slash")
                     }
                 } else if previewPaused, viewModel.selectedCamera != nil {
                     previewMessage("Preview paused", icon: "pause")
+                } else if viewModel.isPreparingPreview {
+                    previewMessage("Waiting for camera to settle", icon: "video.slash")
                 } else {
                     previewMessage(viewModel.lastSelectedCameraID == nil ? "Choose a camera" : "Waiting for camera",
                                    icon: "video.slash")

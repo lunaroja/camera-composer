@@ -271,6 +271,10 @@ final class CameraPreviewController: @unchecked Sendable {
     private func restartAfterInterruption() {
         sessionQueue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, !self.session.isRunning, let cameraID = self.desiredCameraID else { return }
+            guard self.observedDevice?.isConnected == true else {
+                self.releaseCaptureGraph(clearDeviceObservation: true)
+                return
+            }
             self.releaseCaptureGraph(clearDeviceObservation: false)
             self.configureAndStart(cameraID: cameraID)
         }

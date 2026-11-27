@@ -126,6 +126,10 @@ struct MacWebcamControllerApp: App {
         manager.onDiscovery = { [weak model] cameras, names, identities in
             model?.updateDiscoveredCameras(cameras, usbNames: names, physicalIdentities: identities)
         }
+        manager.onDisconnect = { [weak model] id in
+            guard let model, model.selectedCamera?.id == id else { return }
+            model.selectCamera(nil)
+        }
         _cameraManager = State(initialValue: manager)
         _viewModel = State(initialValue: model)
     }

@@ -26,8 +26,8 @@ struct MenuBarView: View {
                 }
             }
 
-            if showPreviewInMenuBar, let cameraID = viewModel.selectedCamera?.id {
-                if isMenuPreviewActive {
+            if showPreviewInMenuBar, viewModel.selectedCamera != nil {
+                if isMenuPreviewActive, let cameraID = viewModel.previewCameraID {
                     ZStack(alignment: .topTrailing) {
                         CameraPreviewView(
                             cameraID: cameraID,
@@ -49,6 +49,10 @@ struct MenuBarView: View {
                         .buttonStyle(.plain)
                         .padding(7)
                     }
+                } else if isMenuPreviewActive {
+                    Text("Waiting for camera to settle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
                     Button {
                         isMenuPreviewActive = true

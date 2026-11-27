@@ -9,6 +9,9 @@ final class CameraManager {
     private(set) var cameras: [CameraInfo] = []
     @ObservationIgnored var onDiscovery: (([CameraInfo], Set<String>, Set<PhysicalCameraIdentity>) -> Void)?
 
+    @ObservationIgnored var onDisconnect: ((String) -> Void)?
+
+    private var disconnectionGeneration = 0
     private var discoverySession: AVCaptureDevice.DiscoverySession?
     private var refreshInProgress = false
     private var refreshPending = false
@@ -50,8 +53,14 @@ final class CameraManager {
 
         observerBox.disconnected = NotificationCenter.default.addObserver(
             forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.refreshCameras() }
+        ) { [weak self] notification in
+            let cameraID = (notification.object as? AVCaptureDevice)?.uniqueID
+            Task { @MainActor in
+                guard let self else { return }
+                self.disconnectionGeneration += 1
+                if let cameraID { self.onDisconnect?(cameraID) }
+                self.retryDiscovery()
+            }
         }
 
         observerBox.wake = NSWorkspace.shared.notificationCenter.addObserver(
@@ -86,11 +95,12 @@ final class CameraManager {
 
         guard let session = discoverySession else { return }
         refreshInProgress = true
-        let avDevices = session.devices
+        let avDevices = session.devices.filter(\.isConnected)
 
         // Capture avDevices as Sendable array values before launching detached task
         let deviceNames = avDevices.map { ($0.uniqueID, $0.localizedName, $0.modelID) }
 
+        let generation = disconnectionGeneration
         let previousDevices = uvcDevices
         Task.detached {
             let snapshot = UVCDeviceDiscovery.discoverDevices(reusing: previousDevices)
@@ -102,9 +112,11 @@ final class CameraManager {
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                self.uvcDevices = snapshot.devices
-                self.cameras = infos
-                self.onDiscovery?(infos, snapshot.usbNames, snapshot.physicalIdentities)
+                if self.disconnectionGeneration == generation {
+                    self.uvcDevices = snapshot.devices
+                    self.cameras = infos
+                    self.onDiscovery?(infos, snapshot.usbNames, snapshot.physicalIdentities)
+                }
                 self.refreshInProgress = false
 
                 if self.refreshPending {

@@ -63,6 +63,23 @@ final class SettingsPersistenceTests: XCTestCase {
         XCTAssertEqual(persistence.load(for: .focusAbsolute, cameraID: "new-port"), 168)
     }
 
+    func testExposureAndWhiteBalanceModesMigrateWithoutOverwritingDestination() {
+        XCTAssertNil(persistence.loadExposureMode(cameraID: "new-port"))
+        XCTAssertNil(persistence.loadWhiteBalanceAuto(cameraID: "new-port"))
+        persistence.saveExposureMode(1, cameraID: "old-port")
+        persistence.saveWhiteBalanceAuto(false, cameraID: "old-port")
+
+        persistence.migrateCameraData(from: "old-port", to: "new-port")
+        XCTAssertEqual(persistence.loadExposureMode(cameraID: "new-port"), 1)
+        XCTAssertEqual(persistence.loadWhiteBalanceAuto(cameraID: "new-port"), false)
+
+        persistence.saveExposureMode(8, cameraID: "new-port")
+        persistence.saveWhiteBalanceAuto(true, cameraID: "new-port")
+        persistence.migrateCameraData(from: "old-port", to: "new-port")
+        XCTAssertEqual(persistence.loadExposureMode(cameraID: "new-port"), 8)
+        XCTAssertEqual(persistence.loadWhiteBalanceAuto(cameraID: "new-port"), true)
+    }
+
     func testSavedSelectionPreservesPhysicalIdentity() {
         XCTAssertNil(persistence.loadSelection())
         let selection = CameraSelection(id: "old-port", name: "Test webcam",
