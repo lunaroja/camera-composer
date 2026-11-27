@@ -6,6 +6,13 @@ struct MainWindowView: View {
     @Environment(CameraPreviewController.self) private var previewController
     @State private var magnified = false
     @State private var previewPaused = false
+    @State private var showHistogram = false
+    @State private var zebras = PreviewZebras.off
+
+    private var scopesCameraID: String? {
+        guard !previewPaused, !viewModel.showingSettings, showHistogram || zebras != .off else { return nil }
+        return viewModel.previewCameraID
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,6 +49,12 @@ struct MainWindowView: View {
         .frame(minWidth: 700, minHeight: 460)
         .navigationTitle("Camera Composer")
         .tint(.indigo)
+        .onChange(of: scopesCameraID, initial: true) { _, id in
+            previewController.setExposureScopes(cameraID: id)
+        }
+        .onDisappear {
+            previewController.setExposureScopes(cameraID: nil)
+        }
     }
 
     private var toolbar: some View {
@@ -64,6 +77,19 @@ struct MainWindowView: View {
                           systemImage: previewPaused ? "play" : "pause")
                 }
                 .disabled(viewModel.selectedCamera == nil)
+
+                Menu {
+                    Toggle("Histogram", isOn: $showHistogram)
+                    Picker("Zebras", selection: $zebras) {
+                        ForEach(PreviewZebras.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                } label: {
+                    Label("Scopes", systemImage: "chart.bar.xaxis")
+                }
+                .help("Histogram and exposure zebras for the local preview")
+                .disabled(previewPaused || viewModel.selectedCamera == nil)
 
                 Toggle(isOn: $magnified) {
                     Label("2× Focus Check", systemImage: "plus.magnifyingglass")
@@ -139,6 +165,16 @@ struct MainWindowView: View {
                                       magnification: magnified ? 2 : 1, requiresActiveWindow: false,
                                       allowsTapToFocus: allowsTapToFocus(cameraID: cameraID),
                                       focusPointHandler: viewModel.supportsOpalFocusSearch ? focusOpal : nil)
+                    if scopesCameraID == cameraID, previewController.liveCameraID == cameraID {
+                        if let frame = previewController.exposureFrame {
+                            PreviewScopesView(frame: frame, histogram: showHistogram, zebras: zebras,
+                                              magnification: magnified ? 2 : 1)
+                        } else if previewController.exposureUnavailable {
+                            previewMessage("Scopes unavailable for this preview", icon: "chart.bar.xaxis")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .padding(8)
+                        }
+                    }
                     if let prompt = focusPrompt(cameraID: cameraID) {
                         previewMessage(prompt, icon: "viewfinder")
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

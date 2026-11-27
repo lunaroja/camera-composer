@@ -35,6 +35,9 @@
 		A200000004 /* CameraMatchingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200000004 /* CameraMatchingTests.swift */; };
 		A100000026 /* OpalFocusSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000026 /* OpalFocusSearch.swift */; };
 		A100000027 /* OpalMicrophone.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000027 /* OpalMicrophone.swift */; };
+		A100000028 /* PreviewExposureSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000028 /* PreviewExposureSampler.swift */; };
+		A100000029 /* PreviewScopesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000029 /* PreviewScopesView.swift */; };
+		A200000005 /* PreviewExposureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200000006 /* PreviewExposureTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -80,6 +83,9 @@
 		B200000005 /* MacWebcamControllerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MacWebcamControllerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B100000026 /* OpalFocusSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpalFocusSearch.swift; sourceTree = "<group>"; };
 		B100000027 /* OpalMicrophone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpalMicrophone.swift; sourceTree = "<group>"; };
+		B100000028 /* PreviewExposureSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewExposureSampler.swift; sourceTree = "<group>"; };
+		B100000029 /* PreviewScopesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewScopesView.swift; sourceTree = "<group>"; };
+		B200000006 /* PreviewExposureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewExposureTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -137,6 +143,7 @@
 				B100000004 /* ControlSliderView.swift */,
 				B100000005 /* CameraPickerView.swift */,
 				B100000024 /* CameraPreviewView.swift */,
+				B100000029 /* PreviewScopesView.swift */,
 				B100000025 /* SettingsView.swift */,
 			);
 			path = Views;
@@ -162,6 +169,7 @@
 				B100000008 /* CameraInfo.swift */,
 				B100000026 /* OpalFocusSearch.swift */,
 				B100000027 /* OpalMicrophone.swift */,
+				B100000028 /* PreviewExposureSampler.swift */,
 			);
 			path = Camera;
 			sourceTree = "<group>";
@@ -209,6 +217,7 @@
 				B200000002 /* UVCValueCodecTests.swift */,
 				B200000003 /* SettingsPersistenceTests.swift */,
 				B200000004 /* CameraMatchingTests.swift */,
+				B200000006 /* PreviewExposureTests.swift */,
 			);
 			path = MacWebcamControllerTests;
 			sourceTree = "<group>";
@@ -322,6 +331,7 @@
 				A100000008 /* CameraInfo.swift in Sources */,
 				A100000026 /* OpalFocusSearch.swift in Sources */,
 				A100000027 /* OpalMicrophone.swift in Sources */,
+				A100000028 /* PreviewExposureSampler.swift in Sources */,
 				A100000009 /* CameraViewModel.swift in Sources */,
 				A100000010 /* ControlState.swift in Sources */,
 				A100000014 /* UVCConstants.swift in Sources */,
@@ -331,6 +341,7 @@
 				A100000019 /* SettingsPersistence.swift in Sources */,
 				A100000020 /* UVCControlProber.swift in Sources */,
 				A100000021 /* CameraPreviewView.swift in Sources */,
+				A100000029 /* PreviewScopesView.swift in Sources */,
 				A100000022 /* SettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -343,6 +354,7 @@
 				A200000002 /* UVCValueCodecTests.swift in Sources */,
 				A200000003 /* SettingsPersistenceTests.swift in Sources */,
 				A200000004 /* CameraMatchingTests.swift in Sources */,
+				A200000005 /* PreviewExposureTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

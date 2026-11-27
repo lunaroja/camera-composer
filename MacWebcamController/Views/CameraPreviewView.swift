@@ -30,6 +30,9 @@ final class CameraPreviewController: @unchecked Sendable {
     @MainActor private(set) var status: CameraPreviewStatus = .idle
     @MainActor private(set) var liveCameraID: String?
     @MainActor private(set) var focusPointCameraID: String?
+    @MainActor private(set) var exposureFrame: PreviewExposureFrame?
+    @MainActor private(set) var exposureUnavailable = false
+    @MainActor @ObservationIgnored private var exposureRequestID: UUID?
 
     @ObservationIgnored private let sessionQueue = DispatchQueue(
         label: "com.macwebcamcontroller.preview.session",
@@ -39,6 +42,9 @@ final class CameraPreviewController: @unchecked Sendable {
     @ObservationIgnored private var consumers: [UUID: String] = [:]
     @ObservationIgnored private var pendingStop: DispatchWorkItem?
     @ObservationIgnored private var focusSearch: OpalFocusSearch?
+    @ObservationIgnored private var exposureRequest: (cameraID: String, id: UUID)?
+    @ObservationIgnored private var exposureSampler: PreviewExposureSampler?
+    @ObservationIgnored private var exposureStreamID: UUID?
     @ObservationIgnored private var configuredDeviceID: String?
     @ObservationIgnored private var observedDevice: AVCaptureDevice?
     @ObservationIgnored private var deviceUsageObservation: NSKeyValueObservation?
@@ -187,8 +193,8 @@ final class CameraPreviewController: @unchecked Sendable {
         }
 
         if configuredDeviceID != cameraID {
+            releaseCaptureGraph(clearDeviceObservation: false)
             session.beginConfiguration()
-            session.inputs.forEach { session.removeInput($0) }
 
             guard let input = try? AVCaptureDeviceInput(device: device),
                   session.canAddInput(input) else {
@@ -209,6 +215,7 @@ final class CameraPreviewController: @unchecked Sendable {
         }
         if session.isRunning {
             publish(.live, cameraID: cameraID, allowsFocusPoint: focusMode(for: device) != nil)
+            startExposureSamplingIfNeeded()
         } else {
             releaseCaptureGraph(clearDeviceObservation: false)
             retryStart(cameraID: cameraID, attempt: retry)
@@ -252,8 +259,13 @@ final class CameraPreviewController: @unchecked Sendable {
             sessionQueue.async { [self] in
                 guard !search.isCancelled, focusSearch == nil, desiredCameraID == cameraID,
                       configuredDeviceID == cameraID, session.isRunning,
-                      observedDevice?.isInUseByAnotherApplication == false,
-                      session.canAddOutput(search.output) else {
+                      observedDevice?.isInUseByAnotherApplication == false else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                stopExposureSampling()
+                guard session.canAddOutput(search.output) else {
+                    startExposureSamplingIfNeeded()
                     continuation.resume(returning: false)
                     return
                 }
@@ -270,9 +282,66 @@ final class CameraPreviewController: @unchecked Sendable {
                 if focusSearch === search {
                     session.removeOutput(search.output)
                     focusSearch = nil
+                    startExposureSamplingIfNeeded()
                 }
                 continuation.resume()
             }
+        }
+    }
+
+    @MainActor
+    func setExposureScopes(cameraID: String?) {
+        let id = UUID()
+        exposureRequestID = id
+        exposureFrame = nil
+        exposureUnavailable = false
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.stopExposureSampling()
+            self.exposureRequest = cameraID.map { ($0, id) }
+            self.startExposureSamplingIfNeeded()
+        }
+    }
+
+    private func startExposureSamplingIfNeeded() {
+        guard let request = exposureRequest, exposureSampler == nil, focusSearch == nil,
+              desiredCameraID == request.cameraID, configuredDeviceID == request.cameraID, session.isRunning else { return }
+        let streamID = UUID()
+        let sampler = PreviewExposureSampler { [weak self] frame in
+            self?.sessionQueue.async { [weak self] in
+                guard let self, self.exposureStreamID == streamID else { return }
+                self.publishExposure(frame, for: request.id)
+            }
+        }
+        guard session.canAddOutput(sampler.output) else {
+            publishExposure(nil, for: request.id, unavailable: true)
+            return
+        }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.addOutput(sampler.output)
+        guard sampler.choosePixelFormat() else {
+            session.removeOutput(sampler.output)
+            publishExposure(nil, for: request.id, unavailable: true)
+            return
+        }
+        exposureSampler = sampler
+        exposureStreamID = streamID
+    }
+
+    private func stopExposureSampling() {
+        guard let exposureSampler else { return }
+        exposureStreamID = nil
+        session.removeOutput(exposureSampler.output)
+        self.exposureSampler = nil
+        if let request = exposureRequest { publishExposure(nil, for: request.id) }
+    }
+
+    private func publishExposure(_ frame: PreviewExposureFrame?, for request: UUID, unavailable: Bool = false) {
+        Task { @MainActor [weak self] in
+            guard let self, self.exposureRequestID == request else { return }
+            self.exposureFrame = frame
+            self.exposureUnavailable = unavailable
         }
     }
 
@@ -326,6 +395,7 @@ final class CameraPreviewController: @unchecked Sendable {
         // for the higher-priority conferencing application.
         session.beginConfiguration()
         session.inputs.forEach { session.removeInput($0) }
+        stopExposureSampling()
         if let focusSearch {
             session.removeOutput(focusSearch.output)
             self.focusSearch = nil
