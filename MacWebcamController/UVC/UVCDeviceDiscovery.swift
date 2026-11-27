@@ -131,6 +131,8 @@ enum UVCDeviceDiscovery {
             configData = configDescriptorFromRegistry(interfaceService)
         }
 
+        let usbRelease = hostDevice.deviceDescriptor.map { UInt16(littleEndian: $0.pointee.bcdDevice) }
+            ?? registryInt(deviceService, key: kUSBDeviceReleaseNumber).flatMap { UInt16(exactly: $0) }
         let device = UVCDevice(
             hostDevice: hostDevice,
             vcInterfaceNumber: vcInterfaceNumber,
@@ -139,7 +141,8 @@ enum UVCDeviceDiscovery {
             vendorID: vendorID,
             productID: productID,
             registryID: registryID,
-            serialNumber: serialNumber
+            serialNumber: serialNumber,
+            usbRelease: usbRelease
         )
 
         if let data = configData {

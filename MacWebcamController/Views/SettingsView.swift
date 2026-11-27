@@ -20,6 +20,7 @@ enum AppearanceMode: String, CaseIterable {
 // MARK: - Settings View
 
 struct SettingsView: View {
+    @Environment(CameraViewModel.self) private var viewModel
     @AppStorage("appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
     @AppStorage("showPreviewInMenuBar") private var showPreviewInMenuBar = false
     @State private var launchAtLogin: Bool = false
@@ -30,6 +31,23 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            if let camera = viewModel.selectedCamera {
+                Section("Selected Camera") {
+                    LabeledContent("Device", value: camera.name)
+                    if camera.uvcDevice?.isStockOpalC1 == true, let revision = camera.usbRevision {
+                        LabeledContent("Firmware (USB-reported)", value: revision)
+                    } else {
+                        LabeledContent("Firmware", value: "Unavailable")
+                        if let revision = camera.usbRevision {
+                            LabeledContent("USB device revision", value: revision)
+                        }
+                    }
+                    if let support = camera.firmwareSupport {
+                        Link(support.title, destination: support.url)
+                    }
+                }
+            }
+
             Section("Appearance") {
                 HStack(spacing: 6) {
                     ForEach(AppearanceMode.allCases, id: \.self) { mode in

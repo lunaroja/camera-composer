@@ -83,6 +83,7 @@ final class UVCDevice: @unchecked Sendable {
     let productID: UInt16
     let registryID: UInt64
     let serialNumber: String?
+    let usbRelease: UInt16?
 
     var isStockOpalC1: Bool {
         name == "Opal C1" && vendorID == 0x03e7 && productID == 0xf63d
@@ -104,9 +105,10 @@ final class UVCDevice: @unchecked Sendable {
 
     init(hostDevice: IOUSBHostDevice, vcInterfaceNumber: UInt8, name: String,
          locationID: UInt32, vendorID: UInt16, productID: UInt16,
-         registryID: UInt64, serialNumber: String?) {
+         registryID: UInt64, serialNumber: String?, usbRelease: UInt16?) {
         self.registryID = registryID
         self.serialNumber = serialNumber
+        self.usbRelease = usbRelease
         self.hostDevice = hostDevice
         self.vcInterfaceNumber = vcInterfaceNumber
         self.name = name

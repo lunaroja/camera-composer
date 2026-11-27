@@ -2,6 +2,14 @@ import XCTest
 @testable import MacWebcamController
 
 final class CameraMatchingTests: XCTestCase {
+    func testUSBDeviceReleaseUsesBCDAndPreservesMinorDigits() {
+        XCTAssertEqual(CameraInfo.formatUSBRevision(0x0410), "4.10")
+        XCTAssertEqual(CameraInfo.formatUSBRevision(0x0016), "0.16")
+        XCTAssertEqual(CameraInfo.formatUSBRevision(0x1201), "12.01")
+        XCTAssertNil(CameraInfo.formatUSBRevision(0x040a))
+        XCTAssertNil(CameraInfo.formatUSBRevision(0))
+    }
+
     func testExtractsLocationIDFromUniqueIDPrefix() {
         XCTAssertEqual(CameraManager.extractLocationID(from: "0x1234ABCD-camera"), 0x1234ABCD)
         XCTAssertEqual(CameraManager.extractLocationID(from: "1234ABCD-camera"), 0x1234ABCD)

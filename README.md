@@ -25,6 +25,8 @@ Camera Composer uses standard USB Video Class controls. Opal Composer still prov
 
 During the main preview, **Camera readback** samples focus, exposure, gain and white balance from the camera over USB. A dash means the camera did not provide a usable value. Some cameras, including the stock Opal C1, can return fixed values in auto mode. The readout does not change saved settings. Where the camera supports a focus point, turn on Auto Focus if shown and click the preview to set the lens target. The camera owns the autofocus operation. The native focus point is session-dependent. On a supported stock Opal C1, Camera Composer can also use the preview to find focus in the clicked area. It holds the verified lens position so you can quit after the adjustment. In **Opal Microphone**, adjust the physical input level or mute. In **Image**, use **Hue** when the camera exposes it. See the [Opal C1 audit](docs/opal-c1-audit.md) for supported features and hardware limits.
 
+**Settings → Selected Camera** shows the stock Opal C1 firmware revision reported over USB. For other USB cameras, the device revision is listed separately when available. Use the vendor support link for update instructions. Studio Display firmware is managed by macOS Software Update.
+
 ## Build and test
 
 Use macOS 26 or later on Apple silicon, with Xcode 26 or later. Select the full Xcode installation with `xcode-select` or `DEVELOPER_DIR`. Open `MacWebcamController.xcodeproj` and choose the **MacWebcamController** scheme.
