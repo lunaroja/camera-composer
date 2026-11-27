@@ -5,6 +5,7 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the SwiftUI App to open a window by ID.
     var openWindowHandler: ((String) -> Void)?
     var openSettingsHandler: (() -> Void)?
+    weak var cameraModel: CameraViewModel?
 
     private weak var statusBarButton: NSStatusBarButton?
     private var originalTarget: AnyObject?
@@ -29,6 +30,16 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(nanoseconds: 500_000_000)
             setupStatusBarRightClick()
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let cameraModel, cameraModel.isFocusing else { return .terminateNow }
+        cameraModel.cancelFocusSearch()
+        Task { @MainActor in
+            while cameraModel.isFocusing { try? await Task.sleep(for: .milliseconds(40)) }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     private func setupStatusBarRightClick() {
@@ -162,6 +173,7 @@ struct MacWebcamControllerApp: App {
                 .onAppear {
                     // The app can sit in the menu bar, but an opened workbench
                     // should open like a normal macOS document window.
+                    appDelegate.cameraModel = viewModel
                     NSApp.setActivationPolicy(.regular)
                     NSApp.activate()
                 }

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -56,13 +57,65 @@ final class CameraViewModel {
     private(set) var previousSetup: CameraPreset?
     private(set) var adjustmentMessage: String?
     private(set) var isApplyingAdjustments = false
+    private var focusSearch: OpalFocusSearch?
+    private(set) var focusSearchMessage: String?
     private var controlRequests: [UVCControl: UUID] = [:]
     private var liveControlRanges: [UVCControl: ClosedRange<Int>] = [:]
     private var exposureMode: Int?
     private var exposureModes: [Int] = []
 
+    var isFocusing: Bool { focusSearch != nil }
+
+    var supportsOpalFocusSearch: Bool {
+        guard let device = selectedCamera?.uvcDevice else { return false }
+        return device.isStockOpalC1
+            && focusAutoSupported && controls[.focusAbsolute]?.isSupported == true
+    }
+
+    func cancelFocusSearch() { focusSearch?.cancel() }
+
+    func focusOpal(at point: CGPoint, using preview: CameraPreviewController) async -> Bool {
+        guard supportsOpalFocusSearch, canSavePreset, !isFocusing,
+              let camera = selectedCamera, let device = camera.uvcDevice,
+              preview.liveCameraID == camera.id, let range = controls[.focusAbsolute] else { return false }
+        let generation = selectionGeneration
+        let search = OpalFocusSearch(point: point)
+        focusSearch = search
+        focusSearchMessage = "Focusing…"
+        defer { focusSearch = nil }
+
+        let result: Int? = await withTaskCancellationHandler {
+            guard await preview.startFocusSampling(search, cameraID: camera.id) else { return nil }
+            let position: Int? = await withCheckedContinuation { continuation in
+                ioQueue.async {
+                    let position = search.run(on: device, range: range)
+                    if let position {
+                        let persistence = SettingsPersistence()
+                        persistence.save(value: position, for: .focusAbsolute, cameraID: camera.id)
+                        persistence.saveFocusAuto(false, cameraID: camera.id)
+                    }
+                    continuation.resume(returning: position)
+                }
+            }
+            await preview.stopFocusSampling(search)
+            return position
+        } onCancel: {
+            search.cancel()
+        }
+
+        guard selectionGeneration == generation else { return false }
+        if let result {
+            focusAutoEnabled = false
+            showControlReadback(result, confirmed: true, for: .focusAbsolute)
+            focusSearchMessage = "Focus held"
+            return true
+        }
+        focusSearchMessage = search.isCancelled ? nil : "Couldn’t focus here. Try a spot with a clear edge."
+        return false
+    }
+
     var canSavePreset: Bool {
-        hasSupportedControls && !isLoading && !isApplyingAdjustments && controlRequests.isEmpty
+        hasSupportedControls && !isLoading && !isApplyingAdjustments && !isFocusing && controlRequests.isEmpty
     }
 
     private let ioQueue = DispatchQueue(label: "com.macwebcamcontroller.uvc", qos: .userInitiated)
@@ -107,6 +160,8 @@ final class CameraViewModel {
     // MARK: - Camera Selection
 
     func selectCamera(_ camera: CameraInfo?) {
+        cancelFocusSearch()
+        focusSearchMessage = nil
         if let camera {
             if camera.id != lastSelectedCameraID || camera.uvcDevice?.physicalIdentity != nil {
                 lastSelectedHardware = camera.uvcDevice?.physicalIdentity
@@ -393,7 +448,7 @@ final class CameraViewModel {
     /// A preview-only snapshot. Keep device readback separate from the editable and saved controls.
     func readLiveControls(cameraID: String) async -> [UVCControl: Int] {
         guard !Task.isCancelled, previewCameraID == cameraID,
-              !isLoading, !isApplyingAdjustments, let device = selectedCamera?.uvcDevice else { return [:] }
+              !isLoading, !isApplyingAdjustments, !isFocusing, let device = selectedCamera?.uvcDevice else { return [:] }
         let generation = selectionGeneration
         let candidates = liveControlRanges
 
@@ -415,7 +470,7 @@ final class CameraViewModel {
     // MARK: - Setting Values
 
     func setValue(_ value: Int, for control: UVCControl) {
-        guard !isLoading, !isApplyingAdjustments,
+        guard !isLoading, !isApplyingAdjustments, !isFocusing,
               let camera = selectedCamera, let device = camera.uvcDevice,
               let state = controls[control], state.isSupported,
               (state.minimum...state.maximum).contains(value),
@@ -562,7 +617,7 @@ final class CameraViewModel {
     // MARK: - Batch camera adjustments
 
     private func applyAdjustments(_ preset: CameraPreset, rememberPrevious: Bool = false, restoring: Bool = false) {
-        guard !isLoading, !isApplyingAdjustments, controlRequests.isEmpty,
+        guard !isLoading, !isApplyingAdjustments, !isFocusing, controlRequests.isEmpty,
               let camera = selectedCamera, let device = camera.uvcDevice, preset.hasAdjustments else { return }
         isApplyingAdjustments = true
         adjustmentMessage = nil

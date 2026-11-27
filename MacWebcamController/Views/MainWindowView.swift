@@ -108,8 +108,23 @@ struct MainWindowView: View {
     }
 
     private func allowsTapToFocus(cameraID: String) -> Bool {
-        previewController.focusPointCameraID == cameraID && !viewModel.isApplyingAdjustments
+        guard previewController.liveCameraID == cameraID, !viewModel.isFocusing, !viewModel.isApplyingAdjustments else {
+            return false
+        }
+        if viewModel.supportsOpalFocusSearch { return viewModel.canSavePreset }
+        return previewController.focusPointCameraID == cameraID
             && (!viewModel.focusAutoSupported || viewModel.focusAutoEnabled)
+    }
+
+    private func focusOpal(_ point: CGPoint) async -> Bool {
+        await viewModel.focusOpal(at: point, using: previewController)
+    }
+
+    private func focusPrompt(cameraID: String) -> String? {
+        guard previewController.liveCameraID == cameraID else { return nil }
+        if viewModel.isFocusing { return "Focusing…" }
+        guard allowsTapToFocus(cameraID: cameraID) else { return nil }
+        return viewModel.focusSearchMessage ?? "Click to focus"
     }
 
     private var stage: some View {
@@ -122,9 +137,10 @@ struct MainWindowView: View {
                 if let cameraID = viewModel.previewCameraID, !previewPaused {
                     CameraPreviewView(cameraID: cameraID, releaseImmediatelyWhenRemoved: true,
                                       magnification: magnified ? 2 : 1, requiresActiveWindow: false,
-                                      allowsTapToFocus: allowsTapToFocus(cameraID: cameraID))
-                    if allowsTapToFocus(cameraID: cameraID) {
-                        previewMessage("Click to focus", icon: "viewfinder")
+                                      allowsTapToFocus: allowsTapToFocus(cameraID: cameraID),
+                                      focusPointHandler: viewModel.supportsOpalFocusSearch ? focusOpal : nil)
+                    if let prompt = focusPrompt(cameraID: cameraID) {
+                        previewMessage(prompt, icon: "viewfinder")
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                             .padding(8)
                     }
@@ -172,9 +188,14 @@ struct MainWindowView: View {
                         ExposureSection()
                         WhiteBalanceSection()
                         ControlSection(title: "Image", controls: [
-                            .brightness, .contrast, .saturation, .sharpness, .gamma
+                            .brightness, .contrast, .saturation, .hue, .sharpness, .gamma
                         ])
                         AntiFlickerSection()
+                        if let device = viewModel.selectedCamera?.uvcDevice, device.isStockOpalC1,
+                           let serial = device.physicalIdentity?.serialNumber {
+                            OpalMicrophoneSection(serial: serial)
+                                .id(device.registryID)
+                        }
                     } else if viewModel.isLoading {
                         ProgressView("Reading camera controls…")
                             .frame(maxWidth: .infinity)
@@ -186,7 +207,7 @@ struct MainWindowView: View {
                     }
                 }
                 .padding(10)
-                .disabled(viewModel.isApplyingAdjustments)
+                .disabled(viewModel.isApplyingAdjustments || viewModel.isFocusing)
             }
             .scrollContentBackground(.hidden)
 
@@ -253,6 +274,76 @@ private struct LiveCameraReadings: View {
         let reading = sample[control].map(control.valueLabel)
         return Text("\(label ?? control.displayName) \(reading ?? "—")")
             .accessibilityLabel("\(control.displayName) \(reading ?? "unavailable")")
+    }
+}
+
+private struct OpalMicrophoneSection: View {
+    let serial: String
+    @State private var state: OpalMicrophone.State?
+    @State private var requestedLevel = 100
+    @State private var failed = false
+    @State private var writing = false
+    @State private var adjustingLevel = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let state, state.muted != nil || state.level != nil {
+                CollapsibleSection(title: "Opal Microphone", symbol: "mic") {
+                    if let muted = state.muted {
+                        Toggle("Mute microphone", isOn: Binding(
+                            get: { muted }, set: { apply(.mute($0)) }
+                        ))
+                    }
+                    if state.level != nil {
+                        HStack {
+                            Slider(value: Binding(
+                                get: { Double(requestedLevel) },
+                                set: { value in
+                                    requestedLevel = Int(value)
+                                    if !adjustingLevel { apply(.level(requestedLevel)) }
+                                }
+                            ), in: 0...100, step: 1) {
+                                Text("Input level")
+                            } onEditingChanged: { editing in
+                                adjustingLevel = editing
+                                if !editing { apply(.level(requestedLevel)) }
+                            }
+                            Text("\(requestedLevel)%")
+                                .monospacedDigit()
+                        }
+                    }
+                    if failed {
+                        Text("The Opal microphone didn’t confirm the change.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(writing)
+            } else {
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+            }
+        }
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        state = await OpalMicrophone.read(serial: serial)
+        if let level = state?.level { requestedLevel = level }
+    }
+
+    private func apply(_ change: OpalMicrophone.Change) {
+        guard !writing else { return }
+        writing = true
+        Task {
+            let accepted = await OpalMicrophone.apply(change, serial: serial)
+            try? await Task.sleep(for: .milliseconds(120)) // Allow HAL to publish its new value.
+            await refresh()
+            switch change {
+            case .mute(let expected): failed = !accepted || state?.muted != expected
+            case .level(let expected): failed = !accepted || (state?.level.map { abs($0 - expected) > 1 } ?? true)
+            }
+            writing = false
+        }
     }
 }
 
@@ -529,7 +620,7 @@ private struct PresetShelf: View {
                     }
                 }
                 .scrollIndicators(.visible)
-                .disabled(viewModel.isApplyingAdjustments)
+                .disabled(viewModel.isApplyingAdjustments || viewModel.isFocusing)
             }
 
             HStack {

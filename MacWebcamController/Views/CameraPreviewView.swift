@@ -38,6 +38,7 @@ final class CameraPreviewController: @unchecked Sendable {
     @ObservationIgnored private let stateLock = NSLock()
     @ObservationIgnored private var consumers: [UUID: String] = [:]
     @ObservationIgnored private var pendingStop: DispatchWorkItem?
+    @ObservationIgnored private var focusSearch: OpalFocusSearch?
     @ObservationIgnored private var configuredDeviceID: String?
     @ObservationIgnored private var observedDevice: AVCaptureDevice?
     @ObservationIgnored private var deviceUsageObservation: NSKeyValueObservation?
@@ -246,6 +247,35 @@ final class CameraPreviewController: @unchecked Sendable {
         }
     }
 
+    func startFocusSampling(_ search: OpalFocusSearch, cameraID: String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            sessionQueue.async { [self] in
+                guard !search.isCancelled, focusSearch == nil, desiredCameraID == cameraID,
+                      configuredDeviceID == cameraID, session.isRunning,
+                      observedDevice?.isInUseByAnotherApplication == false,
+                      session.canAddOutput(search.output) else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                session.addOutput(search.output)
+                focusSearch = search
+                continuation.resume(returning: true)
+            }
+        }
+    }
+
+    func stopFocusSampling(_ search: OpalFocusSearch) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            sessionQueue.async { [self] in
+                if focusSearch === search {
+                    session.removeOutput(search.output)
+                    focusSearch = nil
+                }
+                continuation.resume()
+            }
+        }
+    }
+
     private func retryStart(cameraID: String, attempt: Int) {
         guard attempt < 2 else {
             publish(.unavailable, cameraID: cameraID)
@@ -286,6 +316,7 @@ final class CameraPreviewController: @unchecked Sendable {
     }
 
     private func releaseCaptureGraph(clearDeviceObservation: Bool) {
+        focusSearch?.cancel()
         if session.isRunning {
             session.stopRunning()
         }
@@ -295,6 +326,10 @@ final class CameraPreviewController: @unchecked Sendable {
         // for the higher-priority conferencing application.
         session.beginConfiguration()
         session.inputs.forEach { session.removeInput($0) }
+        if let focusSearch {
+            session.removeOutput(focusSearch.output)
+            self.focusSearch = nil
+        }
         session.commitConfiguration()
         configuredDeviceID = nil
 
@@ -347,14 +382,17 @@ struct CameraPreviewView: NSViewRepresentable {
     let magnification: CGFloat
     let requiresActiveWindow: Bool
     let allowsTapToFocus: Bool
+    let focusPointHandler: (@MainActor (CGPoint) async -> Bool)?
 
     init(cameraID: String?, releaseImmediatelyWhenRemoved: Bool = false,
-         magnification: CGFloat = 1, requiresActiveWindow: Bool = true, allowsTapToFocus: Bool = false) {
+         magnification: CGFloat = 1, requiresActiveWindow: Bool = true, allowsTapToFocus: Bool = false,
+         focusPointHandler: (@MainActor (CGPoint) async -> Bool)? = nil) {
         self.cameraID = cameraID
         self.releaseImmediatelyWhenRemoved = releaseImmediatelyWhenRemoved
         self.magnification = magnification
         self.requiresActiveWindow = requiresActiveWindow
         self.allowsTapToFocus = allowsTapToFocus
+        self.focusPointHandler = focusPointHandler
     }
 
     func makeNSView(context: Context) -> CameraPreviewNSView {
@@ -367,6 +405,7 @@ struct CameraPreviewView: NSViewRepresentable {
 
     func updateNSView(_ nsView: CameraPreviewNSView, context: Context) {
         nsView.allowsTapToFocus = allowsTapToFocus
+        nsView.focusPointHandler = focusPointHandler
         nsView.updateMagnification(magnification)
         nsView.updateDevice(cameraID)
     }
@@ -391,6 +430,7 @@ final class CameraPreviewNSView: NSView {
     private let previewLayer: AVCaptureVideoPreviewLayer
     private var magnification: CGFloat = 1
     var allowsTapToFocus = false
+    var focusPointHandler: (@MainActor (CGPoint) async -> Bool)?
     private var focusMarker: Task<Void, Never>?
     private let focusRing = CAShapeLayer()
 
@@ -432,25 +472,30 @@ final class CameraPreviewNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard allowsTapToFocus, let cameraID = currentDeviceID, controller.focusPointCameraID == cameraID,
+        let handler = focusPointHandler
+        guard allowsTapToFocus, let cameraID = currentDeviceID,
+              handler != nil || controller.focusPointCameraID == cameraID,
               let layer, previewLayer.connection?.isActive == true else {
             super.mouseDown(with: event)
             return
         }
         let local = convert(event.locationInWindow, from: nil)
         let layerPoint = previewLayer.convert(local, from: layer)
+        let videoRect = previewLayer.layerRectConverted(fromMetadataOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard videoRect.contains(layerPoint) else { return }
         let point = previewLayer.captureDevicePointConverted(fromLayerPoint: layerPoint)
         guard (0...1).contains(point.x), (0...1).contains(point.y) else { return }
 
         focusMarker?.cancel()
-        focusRing.path = nil
+        let mark = CGRect(x: local.x - 17, y: local.y - 17, width: 34, height: 34)
+        focusRing.path = CGPath(roundedRect: mark, cornerWidth: 5, cornerHeight: 5, transform: nil)
         focusMarker = Task { [weak self, controller] in
-            guard await controller.focus(at: point, cameraID: cameraID), !Task.isCancelled,
-                  let self, self.currentDeviceID == cameraID else { return }
-            let mark = CGRect(x: local.x - 17, y: local.y - 17, width: 34, height: 34)
-            self.focusRing.path = CGPath(roundedRect: mark, cornerWidth: 5, cornerHeight: 5, transform: nil)
-            try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { self.focusRing.path = nil }
+            let focused: Bool
+            if let handler { focused = await handler(point) }
+            else { focused = await controller.focus(at: point, cameraID: cameraID) }
+            if focused { try? await Task.sleep(for: .seconds(1)) }
+            guard !Task.isCancelled, let self, self.currentDeviceID == cameraID else { return }
+            self.focusRing.path = nil
         }
     }
 
@@ -628,6 +673,8 @@ final class CameraPreviewNSView: NSView {
     }
 
     private func detachFromSession(immediately: Bool) {
+        focusMarker?.cancel()
+        focusRing.path = nil
         // Clear the layer even if this view never finished attaching (for
         // example, when it was created while its window was minimized).
         previewLayer.session = nil

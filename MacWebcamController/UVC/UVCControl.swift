@@ -11,6 +11,7 @@ enum UVCControl: String, CaseIterable, Identifiable, Sendable {
     case brightness
     case contrast
     case saturation
+    case hue
     case sharpness
     case gamma
     case whiteBalanceTemperature
@@ -28,6 +29,7 @@ enum UVCControl: String, CaseIterable, Identifiable, Sendable {
         case .brightness: 0x02
         case .contrast: 0x03
         case .saturation: 0x07
+        case .hue: 0x06
         case .sharpness: 0x08
         case .gamma: 0x09
         case .whiteBalanceTemperature: 0x0A
@@ -61,7 +63,7 @@ enum UVCControl: String, CaseIterable, Identifiable, Sendable {
     /// Whether the control value is a signed integer.
     var isSigned: Bool {
         switch self {
-        case .brightness: true
+        case .brightness, .hue: true
         default: false
         }
     }
@@ -72,6 +74,7 @@ enum UVCControl: String, CaseIterable, Identifiable, Sendable {
         case .brightness: "Brightness"
         case .contrast: "Contrast"
         case .saturation: "Saturation"
+        case .hue: "Hue"
         case .sharpness: "Sharpness"
         case .gamma: "Gamma"
         case .whiteBalanceTemperature: "White Balance"

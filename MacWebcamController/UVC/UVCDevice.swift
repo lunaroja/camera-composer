@@ -84,6 +84,10 @@ final class UVCDevice: @unchecked Sendable {
     let registryID: UInt64
     let serialNumber: String?
 
+    var isStockOpalC1: Bool {
+        name == "Opal C1" && vendorID == 0x03e7 && productID == 0xf63d
+    }
+
     var physicalIdentity: PhysicalCameraIdentity? {
         guard let serialNumber, !serialNumber.isEmpty else { return nil }
         return PhysicalCameraIdentity(vendorID: vendorID, productID: productID,
@@ -146,6 +150,7 @@ final class UVCDevice: @unchecked Sendable {
         // Processing Unit bmControls (Table 4-11)
         case .brightness:               return supportedPUControls & (1 << 0)  != 0  // D0
         case .contrast:                 return supportedPUControls & (1 << 1)  != 0  // D1
+        case .hue:                      return supportedPUControls & (1 << 2)  != 0  // D2
         case .saturation:               return supportedPUControls & (1 << 3)  != 0  // D3
         case .sharpness:                return supportedPUControls & (1 << 4)  != 0  // D4
         case .gamma:                    return supportedPUControls & (1 << 5)  != 0  // D5
@@ -219,7 +224,7 @@ final class UVCDevice: @unchecked Sendable {
         return UVCValueCodec.decode(data, signed: control.isSigned)
     }
 
-    func setValue(_ value: Int, for control: UVCControl) throws {
+    func setValue(_ value: Int, for control: UVCControl, timeout: TimeInterval = 5) throws {
         let payload = UVCValueCodec.encode(value, length: control.dataLength)
         let unitID = unitID(for: control)
         let wValue = UInt16(control.selector) << 8
@@ -229,7 +234,7 @@ final class UVCDevice: @unchecked Sendable {
         do {
             try sendRaw(bmRequestType: UVCRequest.setCurrent.bmRequestType,
                         bRequest: UVCRequest.setCurrent.rawValue,
-                        wValue: wValue, wIndex: wIndex, data: mutableData)
+                        wValue: wValue, wIndex: wIndex, data: mutableData, timeout: timeout)
         } catch {
             throw UVCDeviceError.requestFailed(.setCurrent, control, error)
         }
@@ -298,21 +303,22 @@ final class UVCDevice: @unchecked Sendable {
 
     // MARK: - Focus Auto (CT selector 0x08)
 
-    func getFocusAuto() throws -> Bool {
+    func getFocusAuto(timeout: TimeInterval = 5) throws -> Bool {
         let wValue = UInt16(0x08) << 8  // CT_FOCUS_AUTO_CONTROL
         let wIndex = (UInt16(cameraTerminalID) << 8) | UInt16(vcInterfaceNumber)
         let data = NSMutableData(length: 1) ?? NSMutableData()
         do {
-            try sendRaw(bmRequestType: UVCRequest.getCurrent.bmRequestType,
+            let count = try sendRaw(bmRequestType: UVCRequest.getCurrent.bmRequestType,
                         bRequest: UVCRequest.getCurrent.rawValue,
-                        wValue: wValue, wIndex: wIndex, data: data)
+                        wValue: wValue, wIndex: wIndex, data: data, timeout: timeout)
+            guard count == 1 else { throw UVCDeviceError.shortRead(expected: 1, actual: count) }
         } catch {
             throw UVCDeviceError.rawRequestFailed("GET_CUR Focus Auto", error)
         }
         return data.bytes.bindMemory(to: UInt8.self, capacity: 1).pointee != 0
     }
 
-    func setFocusAuto(_ enabled: Bool) throws {
+    func setFocusAuto(_ enabled: Bool, timeout: TimeInterval = 5) throws {
         let wValue = UInt16(0x08) << 8
         let wIndex = (UInt16(cameraTerminalID) << 8) | UInt16(vcInterfaceNumber)
         let data = NSMutableData(length: 1) ?? NSMutableData()
@@ -320,7 +326,7 @@ final class UVCDevice: @unchecked Sendable {
         do {
             try sendRaw(bmRequestType: UVCRequest.setCurrent.bmRequestType,
                         bRequest: UVCRequest.setCurrent.rawValue,
-                        wValue: wValue, wIndex: wIndex, data: data)
+                        wValue: wValue, wIndex: wIndex, data: data, timeout: timeout)
         } catch {
             throw UVCDeviceError.rawRequestFailed("SET_CUR Focus Auto", error)
         }
