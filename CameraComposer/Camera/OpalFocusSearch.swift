@@ -7,7 +7,7 @@ import os
 final class OpalFocusSearch: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let log = Logger(subsystem: "com.lunaroja.camerabench", category: "opal-focus")
     let output = AVCaptureVideoDataOutput()
-    private let sampleQueue = DispatchQueue(label: "com.macwebcamcontroller.focus.frames")
+    private let sampleQueue = DispatchQueue(label: "com.lunaroja.cameracomposer.focus.frames")
     private let condition = NSCondition()
     private let point: CGPoint
     private var scores: [Double] = []

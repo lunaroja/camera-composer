@@ -1,5 +1,5 @@
 import XCTest
-@testable import MacWebcamController
+@testable import CameraComposer
 
 final class PreviewExposureTests: XCTestCase {
     func testNormalizesVideoAndFullRangeLuma() {

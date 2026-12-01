@@ -13,7 +13,7 @@ enum OpalMicrophone {
         case level(Int)
     }
 
-    private static let queue = DispatchQueue(label: "com.macwebcamcontroller.microphone")
+    private static let queue = DispatchQueue(label: "com.lunaroja.cameracomposer.microphone")
 
     static func read(serial: String) async -> State? {
         await withCheckedContinuation { continuation in

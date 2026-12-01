@@ -118,7 +118,7 @@ final class CameraViewModel {
         hasSupportedControls && !isLoading && !isApplyingAdjustments && !isFocusing && controlRequests.isEmpty
     }
 
-    private let ioQueue = DispatchQueue(label: "com.macwebcamcontroller.uvc", qos: .userInitiated)
+    private let ioQueue = DispatchQueue(label: "com.lunaroja.cameracomposer.uvc", qos: .userInitiated)
 
     init() {
         let previous = SettingsPersistence().loadSelection()

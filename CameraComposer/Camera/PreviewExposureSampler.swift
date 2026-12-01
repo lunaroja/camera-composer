@@ -48,7 +48,7 @@ struct PreviewExposureFrame: Sendable {
 
 final class PreviewExposureSampler: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     let output = AVCaptureVideoDataOutput()
-    private let queue = DispatchQueue(label: "com.macwebcamcontroller.preview.exposure")
+    private let queue = DispatchQueue(label: "com.lunaroja.cameracomposer.preview.exposure")
     private let publish: @Sendable (PreviewExposureFrame) -> Void
     private var nextAnalysis: TimeInterval = 0
 

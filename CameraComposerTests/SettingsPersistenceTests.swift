@@ -1,5 +1,5 @@
 import XCTest
-@testable import MacWebcamController
+@testable import CameraComposer
 
 final class SettingsPersistenceTests: XCTestCase {
     private var suiteName: String!

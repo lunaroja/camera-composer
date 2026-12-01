@@ -124,7 +124,7 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct MacWebcamControllerApp: App {
+struct CameraComposerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
     @State private var cameraManager: CameraManager

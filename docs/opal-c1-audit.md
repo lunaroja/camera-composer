@@ -6,7 +6,7 @@ Camera Composer uses the stock physical Opal C1 video feed and the camera's stan
 
 | Project | Reviewed source | Path from the sensor to meeting apps |
 | --- | --- | --- |
-| Camera Composer | [Hardware controls and local preview](https://github.com/lunaroja/camera-composer/tree/b587ea44bac3701f1689a774759f716d77be2443/MacWebcamController) | Stock firmware provides the physical UVC feed. AVFoundation provides a local preview and releases it when another app takes the camera. Standard USB requests adjust the device independently of the preview. |
+| Camera Composer | [Hardware controls and local preview](https://github.com/lunaroja/camera-composer/commit/b587ea44bac3701f1689a774759f716d77be2443) | Stock firmware provides the physical UVC feed. AVFoundation provides a local preview and releases it when another app takes the camera. Standard USB requests adjust the device independently of the preview. |
 | Open Opal | [17a8616](https://github.com/alii/open-opal/tree/17a8616f211fff1a40b75db04dcfc1667fefe396), [bridge](https://github.com/alii/open-opal/blob/17a8616f211fff1a40b75db04dcfc1667fefe396/Sources/OpalBridge/OpalBridge.cpp), [technical notes](https://github.com/alii/open-opal/blob/17a8616f211fff1a40b75db04dcfc1667fefe396/TECHNICAL.md) | Boots DepthAI into camera RAM. The sensor sends frames and metadata to the host over XLink. The app renders the preview and supplies an optional Core Media I/O virtual camera. Normal shutdown restores stock firmware. |
 | C1 Tune | [0ffd800](https://github.com/ryankirkman/c1-tune/tree/0ffd800948ddff28aa0bda7ec0f28e659628333d), [camera settings](https://github.com/ryankirkman/c1-tune/blob/0ffd800948ddff28aa0bda7ec0f28e659628333d/Sources/CameraSettings.swift), [session](https://github.com/ryankirkman/c1-tune/blob/0ffd800948ddff28aa0bda7ec0f28e659628333d/Sources/OpalSession.swift) | Boots DepthAI into camera RAM, then connects the ISP directly to a UVC node. A host watchdog keeps the replacement runtime active. The private compatibility experiment reached the physical UVC endpoint on stock firmware revision 4.10 but intermittently timed out at sensor startup. Normal shutdown restores the stock endpoint. |
 
@@ -37,3 +37,11 @@ The two upstream trees informed the feature comparison. This implementation uses
 ## Hardware scope
 
 The stock C1 under test was an IMX582 unit showing the USB release field for 4.10. The results describe that unit and connection. The vendor-defined descriptor and interface had no documented stock control mapping in the audited sources. The first-generation IMX378, other USB topologies, and persistence after a power cycle remain separate verification targets. A future tracking mode can use the same local sharpness measurement if it can share preview access and avoid repeated lens sweeps on a stationary subject. A focus scan uses the preview while it runs. The final hardware position can persist after the preview and app exit.
+
+## Verify a two-host display handoff
+
+1. Leave the Opal C1 connected to the display. On each Mac, select it in Camera Composer, turn off autofocus, and set a known manual focus value.
+2. Switch the display to the other Mac and back. On each Mac, confirm that the live picture returns, Camera Composer selects the C1 again, and the autofocus mode and manual focus value are restored.
+3. Repeat after sleep and after relaunching Camera Composer. If recovery fails, record whether the camera shows up under USB and Camera in System Information, and note the status shown by Camera Composer.
+
+When reporting a problem, include the macOS and app versions and the switch sequence. Keep live video, raw system logs, and hardware serial numbers private.

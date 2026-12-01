@@ -35,7 +35,7 @@ final class CameraPreviewController: @unchecked Sendable {
     @MainActor @ObservationIgnored private var exposureRequestID: UUID?
 
     @ObservationIgnored private let sessionQueue = DispatchQueue(
-        label: "com.macwebcamcontroller.preview.session",
+        label: "com.lunaroja.cameracomposer.preview.session",
         qos: .userInitiated
     )
     @ObservationIgnored private let stateLock = NSLock()
