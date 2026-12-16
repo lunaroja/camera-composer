@@ -7,13 +7,13 @@ Adjust your USB webcam on macOS and keep using the physical camera in Zoom, Meet
 Download **Camera Composer** from the [latest release](https://github.com/lunaroja/camera-composer/releases/latest). It requires **macOS 26 or later on Apple silicon**. The release is signed with Developer ID and notarized by Apple.
 
 1. Unzip the download, drag **Camera Composer.app** into Applications, and open it.
-2. Select your camera. Allow camera access when macOS prompts if you want a live preview.
+2. Select your camera. For a live preview, click **Start Preview** and allow camera access when macOS prompts.
 3. In your meeting app, select the same physical webcam.
 
 ## Use Camera Composer
 
 - **Set focus and exposure.** Adjust the camera's focus, exposure, gain, white balance, and image settings. Available controls depend on the webcam.
-- **Check the picture.** Use **2× Focus Check**, the histogram, or exposure zebras. These tools affect only the local preview. **Pause Preview** releases the camera for other apps.
+- **Check the picture.** Click **Start Preview** to use **2× Focus Check**, the histogram, or exposure zebras. **Stop Preview** releases the local video stream. Camera controls work with the preview off, including while you use the camera in a call.
 - **Save a setup.** Start with a lighting preset or save your own hardware settings per camera. Switch from the menu bar or share presets as JSON. **Restore Previous** recovers settings changed by your last preset or full reset.
 
 ### Opal C1

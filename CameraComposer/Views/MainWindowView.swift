@@ -6,12 +6,12 @@ struct MainWindowView: View {
     @Environment(CameraViewModel.self) private var viewModel
     @Environment(CameraPreviewController.self) private var previewController
     @State private var magnified = false
-    @State private var previewPaused = false
+    @State private var isPreviewActive = false
     @State private var showHistogram = false
     @State private var zebras = PreviewZebras.off
 
     private var scopesCameraID: String? {
-        guard !previewPaused, !viewModel.showingSettings, showHistogram || zebras != .off else { return nil }
+        guard isPreviewActive, !viewModel.showingSettings, showHistogram || zebras != .off else { return nil }
         return viewModel.previewCameraID
     }
 
@@ -32,7 +32,7 @@ struct MainWindowView: View {
                         VStack(spacing: 0) {
                             stage
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            if let id = viewModel.previewCameraID, !previewPaused, previewController.liveCameraID == id,
+                            if let id = viewModel.previewCameraID, isPreviewActive, previewController.liveCameraID == id,
                                viewModel.selectedCamera?.uvcDevice != nil {
                                 LiveCameraReadings(cameraID: id)
                                     .id(id)
@@ -54,6 +54,7 @@ struct MainWindowView: View {
             previewController.setExposureScopes(cameraID: id)
         }
         .onDisappear {
+            isPreviewActive = false
             previewController.setExposureScopes(cameraID: nil)
         }
     }
@@ -72,10 +73,10 @@ struct MainWindowView: View {
             Spacer(minLength: 12)
             if !viewModel.showingSettings {
                 Button {
-                    previewPaused.toggle()
+                    isPreviewActive.toggle()
                 } label: {
-                    Label(previewPaused ? "Resume Preview" : "Pause Preview",
-                          systemImage: previewPaused ? "play" : "pause")
+                    Label(isPreviewActive ? "Stop Preview" : "Start Preview",
+                          systemImage: isPreviewActive ? "stop" : "play")
                 }
                 .disabled(viewModel.selectedCamera == nil)
 
@@ -90,14 +91,14 @@ struct MainWindowView: View {
                     Label("Scopes", systemImage: "chart.bar.xaxis")
                 }
                 .help("Histogram and exposure zebras for the local preview")
-                .disabled(previewPaused || viewModel.selectedCamera == nil)
+                .disabled(!isPreviewActive || viewModel.selectedCamera == nil)
 
                 Toggle(isOn: $magnified) {
                     Label("2× Focus Check", systemImage: "plus.magnifyingglass")
                 }
                 .toggleStyle(.button)
                 .help("Magnifies the center of this preview without changing the camera output")
-                .disabled(previewPaused || viewModel.selectedCamera == nil)
+                .disabled(!isPreviewActive || viewModel.selectedCamera == nil)
             }
             Button {
                 viewModel.showingSettings.toggle()
@@ -161,7 +162,7 @@ struct MainWindowView: View {
             let width = min(geometry.size.width, geometry.size.height * 16 / 9)
             ZStack {
                 Color.black
-                if let cameraID = viewModel.previewCameraID, !previewPaused {
+                if let cameraID = viewModel.previewCameraID, isPreviewActive {
                     CameraPreviewView(cameraID: cameraID, releaseImmediatelyWhenRemoved: true,
                                       magnification: magnified ? 2 : 1, requiresActiveWindow: false,
                                       allowsTapToFocus: allowsTapToFocus(cameraID: cameraID),
@@ -184,8 +185,8 @@ struct MainWindowView: View {
                     if let message = previewController.status.placeholder {
                         previewMessage(message, icon: "video.slash")
                     }
-                } else if previewPaused, viewModel.selectedCamera != nil {
-                    previewMessage("Preview paused", icon: "pause")
+                } else if !isPreviewActive, viewModel.selectedCamera != nil {
+                    previewMessage("Preview off", icon: "video.slash")
                 } else if viewModel.isPreparingPreview {
                     previewMessage("Waiting for camera to settle", icon: "video.slash")
                 } else {
