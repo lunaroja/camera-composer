@@ -16,6 +16,8 @@ final class CameraViewModel {
     private var focusRestoreFailed = false
     private var waitingForVideoDiscovery = false
     private var selectionGeneration = UUID()
+    private var isShuttingDown = false
+    @ObservationIgnored private var focusVerificationTask: Task<Void, Never>?
     private(set) var isPreparingPreview = false
 
     var previewCameraID: String? {
@@ -75,7 +77,7 @@ final class CameraViewModel {
     func cancelFocusSearch() { focusSearch?.cancel() }
 
     func focusOpal(at point: CGPoint, using preview: CameraPreviewController) async -> Bool {
-        guard supportsOpalFocusSearch, canSavePreset, !isFocusing,
+        guard !isShuttingDown, supportsOpalFocusSearch, canSavePreset, !isFocusing,
               let camera = selectedCamera, let device = camera.uvcDevice,
               preview.liveCameraID == camera.id, let range = controls[.focusAbsolute] else { return false }
         let generation = selectionGeneration
@@ -130,6 +132,7 @@ final class CameraViewModel {
 
     func updateDiscoveredCameras(_ cameras: [CameraInfo], usbNames: Set<String>,
                                  physicalIdentities: Set<PhysicalCameraIdentity>) {
+        guard !isShuttingDown else { return }
         if let selectedCamera {
             if let current = cameras.first(where: { $0.id == selectedCamera.id && $0.mightBeCamera(lastSelectedHardware) }) {
                 if current != selectedCamera { selectCamera(current) }
@@ -160,6 +163,8 @@ final class CameraViewModel {
     // MARK: - Camera Selection
 
     func selectCamera(_ camera: CameraInfo?) {
+        guard !isShuttingDown else { return }
+        focusVerificationTask?.cancel()
         cancelFocusSearch()
         focusSearchMessage = nil
         if let camera {
@@ -358,57 +363,21 @@ final class CameraViewModel {
             }
         }
 
-        // Focus Auto is D17 in the Camera Terminal descriptor. Some cameras omit
-        // that capability bit even though selector 0x08 works, so also probe the
-        // control directly before deciding whether to show the Auto Focus toggle.
-        let focusAutoAdvertised = device.isFocusAutoSupported
-        var focusAutoValue = try? device.getFocusAuto()
-        let focusAutoSupported = focusAutoAdvertised || focusAutoValue != nil
-        var focusRestoreFailed = false
-        if let savedFocusAuto, focusAutoSupported, focusAutoValue != savedFocusAuto {
-            do {
-                try device.setFocusAuto(savedFocusAuto)
-                focusAutoValue = try device.getFocusAuto()
-                focusRestoreFailed = focusAutoValue != savedFocusAuto
-            } catch {
-                focusRestoreFailed = true
-            }
-        }
-        if let savedFocus = saved[.focusAbsolute],
-           focusAutoValue == false || !focusAutoSupported {
-            if var state = updated[.focusAbsolute], state.isSupported {
-                // Preserve legacy raw focus values, including devices that accept a
-                // finer step in practice than they advertise.
-                let target = min(state.maximum, max(state.minimum, savedFocus))
-                // Re-read after restoring the mode; some cameras change position when
-                // auto is disabled. Confirm the value even if it already seems correct.
-                do {
-                    if try device.getValue(for: .focusAbsolute) != target {
-                        try device.setValue(target, for: .focusAbsolute)
-                    }
-                    state.currentValue = try device.getValue(for: .focusAbsolute)
-                    state.isCurrentValueKnown = true
-                    updated[.focusAbsolute] = state
-                    focusRestoreFailed = focusRestoreFailed || state.currentValue != target
-                } catch {
-                    focusRestoreFailed = true
-                }
-            } else {
-                focusRestoreFailed = true
-            }
-        }
-        let focusAutoEnabled = focusAutoValue ?? false
-        let restoreFailed = focusRestoreFailed
+        let focus = Self.restoreFocus(
+            on: device, savedPosition: saved[.focusAbsolute], savedAuto: savedFocusAuto,
+            state: updated[.focusAbsolute] ?? ControlState()
+        )
+        updated[.focusAbsolute] = focus.state
 
         let finalControls = updated
         let finalReadableRanges = readableRanges
         let finalExposureMode = exposureMode
         let finalExposureModes = exposureModes
         let anySupported = finalControls.values.contains { $0.isSupported }
-            || aeSupported || wbAutoSupported || focusAutoSupported
+            || aeSupported || wbAutoSupported || focus.autoSupported
         Task { @MainActor [weak self] in
             guard let self, self.selectionGeneration == generation else { return }
-            self.focusRestoreFailed = restoreFailed
+            self.focusRestoreFailed = focus.failed
             self.controls = finalControls
             self.liveControlRanges = finalReadableRanges
             self.autoExposureSupported = aeSupported
@@ -417,11 +386,11 @@ final class CameraViewModel {
             self.exposureModes = finalExposureModes
             self.whiteBalanceAutoSupported = wbAutoSupported
             self.whiteBalanceAutoEnabled = wbAutoEnabled
-            self.focusAutoSupported = focusAutoSupported
-            self.focusAutoEnabled = focusAutoEnabled
+            self.focusAutoSupported = focus.autoSupported
+            self.focusAutoEnabled = focus.autoEnabled
             // Video discovery can precede a usable control interface. Retry transient
             // probe and focus errors while preview is still suspended.
-            if (!anySupported || restoreFailed), retryCount < 1 {
+            if (!anySupported || focus.failed), retryCount < 1 {
                 try? await Task.sleep(for: .milliseconds(1_500))
                 guard self.selectionGeneration == generation else { return }
                 self.ioQueue.async { [weak self] in
@@ -438,8 +407,103 @@ final class CameraViewModel {
                 }
                 self.presets = SettingsPersistence().addLightingPresets(starters, cameraID: cameraID)
                 self.isLoading = false
+                self.scheduleFocusVerification()
                 self.settlePreview(for: generation)
             }
+        }
+    }
+
+    nonisolated private static func restoreFocus(
+        on device: UVCDevice, savedPosition: Int?, savedAuto: Bool?, state: ControlState
+    ) -> (state: ControlState, autoSupported: Bool, autoEnabled: Bool, failed: Bool) {
+        var state = state
+        // Focus Auto is D17 in the Camera Terminal descriptor. Some cameras omit
+        // that capability bit even though selector 0x08 works, so also probe the
+        // control directly before deciding whether to show the Auto Focus toggle.
+        let focusAutoAdvertised = device.isFocusAutoSupported
+        var focusAutoValue = try? device.getFocusAuto()
+        let focusAutoSupported = focusAutoAdvertised || focusAutoValue != nil || savedAuto != nil
+        var focusRestoreFailed = false
+        if let savedAuto, focusAutoSupported, focusAutoValue != savedAuto {
+            do {
+                try device.setFocusAuto(savedAuto)
+                focusAutoValue = try device.getFocusAuto()
+                focusRestoreFailed = focusAutoValue != savedAuto
+            } catch {
+                focusRestoreFailed = true
+            }
+        }
+        // A legacy position without a saved mode should respect active autofocus.
+        if let savedPosition, savedAuto != true, focusAutoValue != true {
+            if state.isSupported, focusAutoValue == false || !focusAutoSupported {
+                // Preserve legacy raw focus values, including devices that accept a
+                // finer step in practice than they advertise.
+                let target = min(state.maximum, max(state.minimum, savedPosition))
+                do {
+                    // Re-read after changing modes. Some cameras move when auto is disabled.
+                    if try device.getValue(for: .focusAbsolute) != target {
+                        try device.setValue(target, for: .focusAbsolute)
+                    }
+                    state.currentValue = try device.getValue(for: .focusAbsolute)
+                    state.isCurrentValueKnown = true
+                    focusRestoreFailed = focusRestoreFailed || state.currentValue != target
+                } catch {
+                    focusRestoreFailed = true
+                }
+            } else {
+                focusRestoreFailed = true
+            }
+        }
+        return (state, focusAutoSupported, focusAutoValue ?? false, focusRestoreFailed)
+    }
+
+    func scheduleFocusVerification() {
+        guard !isShuttingDown else { return }
+        focusVerificationTask?.cancel()
+        let generation = selectionGeneration
+        focusVerificationTask = Task { [weak self] in
+            // Some hubs and cameras reset focus after the first successful readback.
+            // Recheck during settling without opening a video session or reapplying
+            // unrelated controls while a meeting app may be using the camera.
+            for delay in [1_500, 2_500, 4_000] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let self, self.selectionGeneration == generation else { return }
+                await self.verifySavedFocus()
+            }
+        }
+    }
+
+    private func verifySavedFocus() async {
+        guard !isShuttingDown, !isLoading, !isApplyingAdjustments, !isFocusing,
+              controlRequests.isEmpty, let camera = selectedCamera, let device = camera.uvcDevice,
+              let state = controls[.focusAbsolute] else { return }
+        let generation = selectionGeneration
+        let result = await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let persistence = SettingsPersistence()
+                let position = persistence.loadAll(cameraID: camera.id)[.focusAbsolute]
+                let auto = persistence.loadFocusAuto(cameraID: camera.id)
+                continuation.resume(returning: (position != nil || auto != nil)
+                    ? Self.restoreFocus(on: device, savedPosition: position, savedAuto: auto, state: state)
+                    : nil)
+            }
+        }
+        guard !Task.isCancelled, selectionGeneration == generation, let result,
+              !isApplyingAdjustments, !isFocusing, controlRequests.isEmpty else { return }
+        focusRestoreFailed = result.failed
+        focusAutoSupported = result.autoSupported
+        focusAutoEnabled = result.autoEnabled
+        controls[.focusAbsolute] = result.state
+    }
+
+    func finishCameraWork() async {
+        isShuttingDown = true
+        focusVerificationTask?.cancel()
+        selectionGeneration = UUID()
+        cancelFocusSearch()
+        while isFocusing { try? await Task.sleep(for: .milliseconds(40)) }
+        await withCheckedContinuation { continuation in
+            ioQueue.async { continuation.resume() }
         }
     }
 
@@ -447,7 +511,7 @@ final class CameraViewModel {
 
     /// A preview-only snapshot. Keep device readback separate from the editable and saved controls.
     func readLiveControls(cameraID: String) async -> [UVCControl: Int] {
-        guard !Task.isCancelled, previewCameraID == cameraID,
+        guard !isShuttingDown, !Task.isCancelled, previewCameraID == cameraID,
               !isLoading, !isApplyingAdjustments, !isFocusing, let device = selectedCamera?.uvcDevice else { return [:] }
         let generation = selectionGeneration
         let candidates = liveControlRanges
@@ -470,7 +534,7 @@ final class CameraViewModel {
     // MARK: - Setting Values
 
     func setValue(_ value: Int, for control: UVCControl) {
-        guard !isLoading, !isApplyingAdjustments, !isFocusing,
+        guard !isShuttingDown, !isLoading, !isApplyingAdjustments, !isFocusing,
               let camera = selectedCamera, let device = camera.uvcDevice,
               let state = controls[control], state.isSupported,
               (state.minimum...state.maximum).contains(value),
@@ -658,7 +722,7 @@ final class CameraViewModel {
     // MARK: - Batch camera adjustments
 
     private func applyAdjustments(_ preset: CameraPreset, rememberPrevious: Bool = false, restoring: Bool = false) {
-        guard !isLoading, !isApplyingAdjustments, !isFocusing, controlRequests.isEmpty,
+        guard !isShuttingDown, !isLoading, !isApplyingAdjustments, !isFocusing, controlRequests.isEmpty,
               let camera = selectedCamera, let device = camera.uvcDevice, preset.hasAdjustments else { return }
         isApplyingAdjustments = true
         adjustmentMessage = nil

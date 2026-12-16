@@ -10,6 +10,7 @@ final class CameraManager {
     @ObservationIgnored var onDiscovery: (([CameraInfo], Set<String>, Set<PhysicalCameraIdentity>) -> Void)?
 
     @ObservationIgnored var onDisconnect: ((String) -> Void)?
+    @ObservationIgnored var onConnectionChange: (() -> Void)?
 
     private var disconnectionGeneration = 0
     private var discoverySession: AVCaptureDevice.DiscoverySession?
@@ -69,11 +70,18 @@ final class CameraManager {
             Task { @MainActor in self?.retryDiscovery() }
         }
 
+        observerBox.display = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.retryDiscovery() }
+        }
+
         retryDiscovery()
     }
 
     // AVFoundation and IOKit can publish the same connection at different times.
     func retryDiscovery() {
+        onConnectionChange?()
         retryTask?.cancel()
         refreshCameras()
         retryTask = Task { [weak self] in
@@ -250,10 +258,12 @@ private final class NotificationObserverBox: @unchecked Sendable {
     var connected: Any?
     var disconnected: Any?
     var wake: Any?
+    var display: Any?
 
     deinit {
         if let obs = connected    { NotificationCenter.default.removeObserver(obs) }
         if let obs = disconnected { NotificationCenter.default.removeObserver(obs) }
+        if let obs = display { NotificationCenter.default.removeObserver(obs) }
         if let obs = wake { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
     }
 }

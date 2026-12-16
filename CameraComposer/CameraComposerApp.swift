@@ -5,7 +5,24 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the SwiftUI App to open a window by ID.
     var openWindowHandler: ((String) -> Void)?
     var openSettingsHandler: (() -> Void)?
-    weak var cameraModel: CameraViewModel?
+    let cameraModel = CameraViewModel()
+    let previewController = CameraPreviewController()
+    let cameraManager = CameraManager()
+    private var isTerminating = false
+
+    override init() {
+        super.init()
+        cameraManager.onDiscovery = { [weak cameraModel] cameras, names, identities in
+            cameraModel?.updateDiscoveredCameras(cameras, usbNames: names, physicalIdentities: identities)
+        }
+        cameraManager.onDisconnect = { [weak cameraModel] id in
+            guard let cameraModel, cameraModel.selectedCamera?.id == id else { return }
+            cameraModel.selectCamera(nil)
+        }
+        cameraManager.onConnectionChange = { [weak cameraModel] in
+            cameraModel?.scheduleFocusVerification()
+        }
+    }
 
     private weak var statusBarButton: NSStatusBarButton?
     private var originalTarget: AnyObject?
@@ -33,10 +50,11 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let cameraModel, cameraModel.isFocusing else { return .terminateNow }
-        cameraModel.cancelFocusSearch()
+        guard !isTerminating else { return .terminateLater }
+        isTerminating = true
         Task { @MainActor in
-            while cameraModel.isFocusing { try? await Task.sleep(for: .milliseconds(40)) }
+            await cameraModel.finishCameraWork()
+            await previewController.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -127,37 +145,19 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
 struct CameraComposerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
-    @State private var cameraManager: CameraManager
-    @State private var viewModel: CameraViewModel
-    @State private var previewController = CameraPreviewController()
-
-    init() {
-        let manager = CameraManager()
-        let model = CameraViewModel()
-        manager.onDiscovery = { [weak model] cameras, names, identities in
-            model?.updateDiscoveredCameras(cameras, usbNames: names, physicalIdentities: identities)
-        }
-        manager.onDisconnect = { [weak model] id in
-            guard let model, model.selectedCamera?.id == id else { return }
-            model.selectCamera(nil)
-        }
-        _cameraManager = State(initialValue: manager)
-        _viewModel = State(initialValue: model)
-    }
-
     var body: some Scene {
         MenuBarExtra("Camera Composer", systemImage: "camera.aperture") {
             MenuBarView()
-                .environment(cameraManager)
-                .environment(viewModel)
-                .environment(previewController)
+                .environment(appDelegate.cameraManager)
+                .environment(appDelegate.cameraModel)
+                .environment(appDelegate.previewController)
                 .onAppear {
                     appDelegate.openWindowHandler = { id in
                         openWindow(id: id)
                         NSApp.activate(ignoringOtherApps: true)
                     }
                     appDelegate.openSettingsHandler = {
-                        viewModel.showingSettings = true
+                        appDelegate.cameraModel.showingSettings = true
                         openWindow(id: "main")
                         NSApp.activate(ignoringOtherApps: true)
                     }
@@ -167,13 +167,12 @@ struct CameraComposerApp: App {
 
         Window("Camera Composer", id: "main") {
             MainWindowView()
-                .environment(cameraManager)
-                .environment(viewModel)
-                .environment(previewController)
+                .environment(appDelegate.cameraManager)
+                .environment(appDelegate.cameraModel)
+                .environment(appDelegate.previewController)
                 .onAppear {
                     // The app can sit in the menu bar, but an opened workbench
                     // should open like a normal macOS document window.
-                    appDelegate.cameraModel = viewModel
                     NSApp.setActivationPolicy(.regular)
                     NSApp.activate()
                 }

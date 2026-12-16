@@ -22,7 +22,7 @@ Select **Opal C1**, turn off **Auto Focus**, and adjust **Focus**. On supported 
 
 If you are switching from Open Opal, quit it to return the C1 to its standard USB webcam mode. If the physical camera is still missing, click **Refresh**. **Waiting for camera** means macOS has yet to list it. **Detected over USB · Waiting for macOS video** means the USB device has arrived and macOS is still bringing up the video feed.
 
-Hardware adjustments apply directly to the camera. Camera Composer saves supported controls per Mac and reapplies them after reconnecting. The local preview runs without recording or transmitting video. See the [Opal C1 compatibility and testing notes](docs/opal-c1-audit.md) for tested controls and firmware details.
+Hardware adjustments apply directly to the camera. Camera Composer saves supported controls per Mac and reapplies them after reconnecting. Close the main window to leave Camera Composer running in the menu bar for automatic restoration. Enable **Launch at Login** in Settings to start Camera Composer when you sign in. The local preview runs without recording or transmitting video. See the [Opal C1 compatibility and testing notes](docs/opal-c1-audit.md) for tested controls and firmware details.
 
 ## Build and test
 

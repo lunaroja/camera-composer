@@ -39,6 +39,7 @@ final class CameraPreviewController: @unchecked Sendable {
         qos: .userInitiated
     )
     @ObservationIgnored private let stateLock = NSLock()
+    @ObservationIgnored private var isShuttingDown = false
     @ObservationIgnored private var consumers: [UUID: String] = [:]
     @ObservationIgnored private var pendingStop: DispatchWorkItem?
     @ObservationIgnored private var focusSearch: OpalFocusSearch?
@@ -90,6 +91,10 @@ final class CameraPreviewController: @unchecked Sendable {
     /// Registers or updates one visible preview surface.
     func attach(_ consumerID: UUID, cameraID: String) {
         stateLock.lock()
+        guard !isShuttingDown else {
+            stateLock.unlock()
+            return
+        }
         consumers[consumerID] = cameraID
         pendingStop?.cancel()
         pendingStop = nil
@@ -121,6 +126,10 @@ final class CameraPreviewController: @unchecked Sendable {
     /// close/reopen cycles without tearing down the camera graph each time.
     func detach(_ consumerID: UUID, immediately: Bool = false) {
         stateLock.lock()
+        guard !isShuttingDown else {
+            stateLock.unlock()
+            return
+        }
         consumers.removeValue(forKey: consumerID)
         let remainingCameraID = consumers.values.first
 
@@ -145,6 +154,24 @@ final class CameraPreviewController: @unchecked Sendable {
             sessionQueue.async(execute: workItem)
         } else {
             sessionQueue.asyncAfter(deadline: .now() + 1.0, execute: workItem)
+        }
+    }
+
+    /// Prevent pending callbacks from restarting capture, then wait for the
+    /// camera input to be removed before AppKit exits the process.
+    func shutdown() async {
+        stateLock.withLock {
+            isShuttingDown = true
+            consumers.removeAll()
+            pendingStop?.cancel()
+            pendingStop = nil
+        }
+        await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                self.exposureRequest = nil
+                self.releaseCaptureGraph(clearDeviceObservation: true)
+                continuation.resume()
+            }
         }
     }
 
